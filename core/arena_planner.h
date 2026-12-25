@@ -15,6 +15,9 @@ public:
   int newAlloc(int opID, size_t byteSize, size_t byteAlignment = memoryAlignment);
   int newAlloc(int opID, SizeAndAlignment byteSizeAndAlignment);
 
+  // Drops an unconsumed intermediate when two adjacent operations are combined.
+  void discardLastAlloc(int allocID);
+
   // Adds allocation dependencies for the specified operation, optionally requiring these
   // allocations to be stored consecutively in memory
   void addDepAllocs(int opID, const std::vector<int>& allocIDs, bool concatAllocs = false);

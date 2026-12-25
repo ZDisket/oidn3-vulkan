@@ -190,11 +190,18 @@ OIDN_NAMESPACE_BEGIN
     // (resolved above) -- passing the specific allocs extends their lifetimes correctly, without
     // defaulting to the slot-0 outputs of the producer ops.
     std::vector<std::shared_ptr<TensorAlloc>> srcAllocs;
-    if (temporal)
-      srcAllocs = {featuresAlloc, warpedPrevOutputAlloc, warpedPrevHiddenAlloc};
     // Fused destinations are live during the preceding operation too. This prevents the
     // arena from recycling its inputs for the pyramid while other workgroups still read them.
     const bool fused = temporal && !ops.empty() && ops.back() == featuresOp && op->tryFuse(featuresOp);
+    if (fused)
+    {
+      // Group B stays in shared memory. Drop its allocation before assigning pyramid storage.
+      tensorScratchPlanner.discardLastAlloc(featuresAlloc->id);
+      tensorAllocs.at(featuresOp.get()).pop_back();
+      srcAllocs = {warpedPrevOutputAlloc, warpedPrevHiddenAlloc};
+    }
+    else if (temporal)
+      srcAllocs = {featuresAlloc, warpedPrevOutputAlloc, warpedPrevHiddenAlloc};
     auto dstAllocs = addOp(op, srcAllocs, dstDescs, fused);
 
     lazyInits.push_back([=]()
@@ -203,7 +210,8 @@ OIDN_NAMESPACE_BEGIN
         op->setPyramid(lvl, dstAllocs[lvl]->tensor);
       if (temporal)
       {
-        op->setFeatures(featuresAlloc->tensor);
+        if (!fused)
+          op->setFeatures(featuresAlloc->tensor);
         op->setWarpedPrevOutput(warpedPrevOutputAlloc->tensor);
         op->setWarpedPrevHidden(warpedPrevHiddenAlloc->tensor);
       }
@@ -525,7 +533,7 @@ OIDN_NAMESPACE_BEGIN
         op->setDst(dstAlloc->tensor);
       if (feConvDstAlloc)
         op->setFeConvDst(feConvDstAlloc->tensor);
-      if (feConvDstBAlloc)
+      if (feConvDstBAlloc && feConvDstBAlloc->tensor)
         op->setFeConvDstB(feConvDstBAlloc->tensor);
 
       op->setSpatConv(getFinalConvParams(spatConv));

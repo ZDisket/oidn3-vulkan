@@ -60,7 +60,7 @@ OIDN_NAMESPACE_BEGIN
     void setResample(float jitterX, float jitterY, float invScaleX, float invScaleY);
 
   protected:
-    void check();
+    void check(bool fused = false);
 
     Ref<Image>  color;
     Ref<Tensor> pyramid[5];

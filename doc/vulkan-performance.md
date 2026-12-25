@@ -32,8 +32,9 @@ odd sizes, temporal factors of 1, 1.5, 2 and 3, and sequences of up to 12 frames
 
 - Combining the last decoder block with the fine levels of the temporal pyramid saves the round trip
   of the second group of features. The coarser levels run separately. The graph keeps decoder inputs
-  live while the fused operation writes its results. The benchmark reported 230 to 247 MB at 1080p
-  and 915 to 982 MB at 4K. Cold runs of two iterations took about 1.0 s in either build.
+  live while the fused operation writes its results. Initially this raised 4K memory use from 915 to
+  982 MB. Dropping the unused group B allocation reduced it to 848 MB with no measurable slowdown
+  over five more alternating rounds. Cold runs of two iterations took about 1.0 s in both original builds.
 - Padding pixels in shared memory by 16 bytes spreads accesses across banks. The ten-row kernel
   only pads the first array. It uses 48,640 bytes of a 49,152 byte budget. The host checks the
   padded size for each candidate, including the temporary storage of the fused kernel.

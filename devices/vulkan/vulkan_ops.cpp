@@ -379,7 +379,7 @@ OIDN_NAMESPACE_BEGIN
                                      const Image* color)
   {
     if (!src || !constsBuffer || (hasUpSrc() && !upSrc) || (hasDst() && !dst) ||
-        (hasFeConv() && !feConvDst) || (hasFeConvSplit() && !feConvDstB))
+        (hasFeConv() && !feConvDst) || (hasFeConvSplit() && !fusedWithPyramid && !feConvDstB))
       throw std::logic_error("convolution block argument not set");
 
     ConvBlockParams params{};
@@ -810,7 +810,7 @@ OIDN_NAMESPACE_BEGIN
 
   void VulkanInputPyramid::submitKernels(const Ref<CancellationToken>& ct)
   {
-    check();
+    check(bool(decoder));
 
     const int H = pyramidDesc[0].getH(), W = pyramidDesc[0].getW();
     InputPyramidParams params{};

@@ -20,6 +20,16 @@ OIDN_NAMESPACE_BEGIN
     return newAlloc(opID, byteSizeAndAlignment.size, byteSizeAndAlignment.alignment);
   }
 
+  void ArenaPlanner::discardLastAlloc(int allocID)
+  {
+    checkAllocID(allocID);
+    const auto& alloc = allocs[allocID];
+    if (allocID != int(allocs.size()) - 1 || alloc->firstOpID != alloc->lastOpID || alloc->prev || alloc->next)
+      throw std::logic_error("cannot discard a live arena allocation");
+    allocs.pop_back();
+    dirty = true;
+  }
+
   void ArenaPlanner::addDepAllocs(int opID, const std::vector<int>& allocIDs, bool concatAllocs)
   {
     checkOpID(opID);

@@ -92,11 +92,11 @@ OIDN_NAMESPACE_BEGIN
     accumScale = scale;
   }
 
-  void InputPyramid::check()
+  void InputPyramid::check(bool fused)
   {
     if (!color)
       throw std::logic_error("pyramid color image not set");
-    if (temporal && !features)
+    if (temporal && !fused && !features)
       throw std::logic_error("pyramid features tensor not set");
     if (temporal && !warpedPrevOutput)
       throw std::logic_error("pyramid warped previous output tensor not set");
