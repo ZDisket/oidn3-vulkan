@@ -84,14 +84,15 @@ oidnCommitDevice(device);
 The direct kernels requantize with fused multiply-add and normalized byte packing. The second
 input convolution uses the rounded FP16 activations without their low parts. The temporal filter
 stores four hidden channels in four bytes per pixel. It warps the previous color and hidden state
-with 12 Catmull-Rom taps, omitting the corners and renormalizing the remaining weights. It keeps
-the color history in FP16 and computes exposure from the full image. No weights change.
+with 12 Catmull-Rom taps. It estimates each corner from the two adjacent edge samples and
+the nearest inner sample. It keeps color history in FP16 and computes exposure from the full
+image. The network weights stay unchanged.
 
 These choices change the output. On the RTX 5090, agreement with the PyTorch reference was
-63.5 to 65.4 dB for the six temporal cases and 57.2 to 59.4 dB for the three spatial cases.
+64.2 to 67.2 dB for the six temporal cases and 57.2 to 59.4 dB for the three spatial cases.
 Against the clean images, scores were within 0.03 dB of the reference in those tests.
 On a separate moving HDR sequence, the mean absolute error in linear RGB at 2x rose
-from 0.00287 with exact FP16 input to 0.00361 with fast mode. See
+from 0.00287 with exact FP16 input to 0.00299 with fast mode. See
 [vulkan-performance.md](vulkan-performance.md) for timings and the sequence comparison.
 
 **Smaller weights.** `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza` makes the temporal filter 3 to 4 % faster

@@ -245,6 +245,17 @@ vec4 catmullRom(float t)
 }
 
 #if defined(FLOAT16)
+// Approximate each missing corner with its two edge neighbors minus the nearest
+// inner pixel. This preserves linear ramps before FP16 rounding.
+float16_t historyWeight(f16vec4 w, f16vec4 h, f16vec4 edgeW, f16vec4 edgeH, int kw, int kh)
+{
+  if (kw == 0 || kw == 3)
+    return w[kw] * edgeH[kh];
+  if (kh == 0 || kh == 3)
+    return edgeW[kw] * h[kh];
+  return w[kw] * h[kh] - w[kw == 1 ? 0 : 3] * h[kh == 1 ? 0 : 3];
+}
+
 // Taps outside the image contribute zero to the filter and the clamp.
 void accumulateHistory(int i, float16_t weight, bool center, bool inside,
                        inout f16vec4 sumO, inout f16vec4 minO, inout f16vec4 maxO,
@@ -282,10 +293,10 @@ void warpHistory(ivec2 p, vec2 motion, out vec4 prevOutput, out vec4 prevHidden)
 #if defined(FLOAT16)
   if (FAST_MODE)
   {
-    // Drop the four corner taps and renormalize. Halve the color weights to keep the signed
+    // Redistribute the corner weights. Halve the color weights to keep the signed
     // intermediate sums in range even for pixels at the FP16 maximum.
-    const float norm = 1.0 / (1.0 - (wx.x + wx.w) * (wy.x + wy.w));
-    const f16vec4 w = f16vec4(wx * norm), h = f16vec4(wy);
+    const f16vec4 w = f16vec4(wx), h = f16vec4(wy);
+    const f16vec4 edgeW = f16vec4(wx + wx.xxww), edgeH = f16vec4(wy + wy.xxww);
     f16vec4 sumO = f16vec4(0.0), minO = f16vec4(HLF_MAX), maxO = f16vec4(-HLF_MAX);
     f16vec4 sumH = f16vec4(0.0), minH = f16vec4(1.0), maxH = f16vec4(0.0);
     if (b.x >= 1 && b.x < P.tileW - 2 && b.y >= 1 && b.y < P.tileH - 2)
@@ -297,7 +308,8 @@ void warpHistory(ivec2 p, vec2 motion, out vec4 prevOutput, out vec4 prevHidden)
         if (innerH || innerW)
         {
           const int i = (base.y + kh - 1) * P.historyPitch + base.x + kw - 1;
-          accumulateHistory(i, w[kw] * h[kh], innerH && innerW, true, sumO, minO, maxO, sumH, minH, maxH);
+          accumulateHistory(i, historyWeight(w, h, edgeW, edgeH, kw, kh), innerH && innerW, true,
+                            sumO, minO, maxO, sumH, minH, maxH);
         }
       }
     }
@@ -312,7 +324,8 @@ void warpHistory(ivec2 p, vec2 motion, out vec4 prevOutput, out vec4 prevHidden)
         const ivec2 t = b + ivec2(kw - 1, kh - 1);
         const bool inside = t.x >= 0 && t.x < P.tileW && t.y >= 0 && t.y < P.tileH;
         const int i = (t.y + begin.y) * P.historyPitch + t.x + begin.x;
-        accumulateHistory(i, w[kw] * h[kh], innerH && innerW, inside, sumO, minO, maxO, sumH, minH, maxH);
+        accumulateHistory(i, historyWeight(w, h, edgeW, edgeH, kw, kh), innerH && innerW, inside,
+                          sumO, minO, maxO, sumH, minH, maxH);
       }
     }
     prevOutput = clamp(vec4(sumO) * 2.0, vec4(minO), vec4(maxO));

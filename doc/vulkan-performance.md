@@ -64,7 +64,9 @@ These results are for the 5090. The tile sizes still need measurements on other 
 ## Optional fast mode
 
 `vulkanFastMode` is off by default. See [vulkan.md](vulkan.md) for its precision changes and
-device requirements. These are median GPU ms from a separate interleaved run on the same RTX 5090.
+device requirements. The following timings and 300-frame comparison describe the first fast
+build, before the decoder packing and corner changes below. These are median GPU ms from
+a separate interleaved run on the same RTX 5090.
 The first two rows used six rounds and the others used four. Both baseline and exact columns used
 FP16 input. Fast mode enabled FP16 input itself. All three used the same unmodified weights and
 full autoexposure.
@@ -89,24 +91,38 @@ through 40 frames in motion gave 64.3 to 65.1 dB. The score against the clean im
 within 0.02 dB of the old score at all nine checkpoints. On a 0 to 255 scale after tone mapping,
 the mean absolute change from frame 299 to 300 was 0.1824 before and 0.1823 after.
 
+### Quality with the corner correction
+
 A separate moving HDR sequence used the ray tracer from `compare_reference.py` at 161x91,
 one sample per pixel and Halton jitter. The PyTorch reference used the embedded weights. All
-56 exact FP16 frames matched the original FP16 output pixel for pixel. The absolute error
-limit of 0.003 in `scripts/validate_temporal.sh` was exceeded on 29 frames by both FP16
-versions and on all 56 by fast mode. The table gives mean absolute errors in linear RGB
-against PyTorch. At 2x, the mean absolute difference between fast and exact after tone mapping
-was 0.105 on a scale of 0 to 255. The largest individual difference was 7.25.
+56 exact FP16 frames matched the original FP16 output pixel for pixel. The table gives
+the mean absolute errors in linear RGB against PyTorch. The last column counts frames
+over the 0.003 limit in `scripts/validate_temporal.sh`. Both original paths and exact
+FP16 exceeded it on 29 frames. Fast mode exceeded it on 31.
 
-| Scale | Frames | Original FP32 | Original and exact FP16 | Fast |
-|---|---:|---:|---:|---:|
-| 1x | 12 | 0.00341 | 0.00343 | 0.00430 |
-| 2x | 32 | 0.00286 | 0.00287 | 0.00361 |
-| 3x | 12 | 0.00334 | 0.00338 | 0.00353 |
+| Scale | Frames | Original FP32 | Original and exact FP16 | Fast | Over limit, exact / fast |
+|---|---:|---:|---:|---:|---:|
+| 1x | 12 | 0.00341 | 0.00343 | 0.00360 | 12 / 12 |
+| 2x | 32 | 0.00286 | 0.00287 | 0.00299 | 7 / 10 |
+| 3x | 12 | 0.00334 | 0.00338 | 0.00344 | 10 / 9 |
 
+At 2x the mean absolute difference between fast and exact after tone mapping was 0.086 on
+a scale of 0 to 255. The largest individual difference was 4.64. On a separate stationary
+320x180 sequence with fresh noise and jitter, the 2x linear errors averaged 0.00201 and
+0.00206. Both versions exceeded the limit on two of the 32 frames. For these two sequences
+at all three scales, the change in tone-mapped PSNR against the clean render was less than
+0.04 dB on each of the 112 frames.
+
+- Simply renormalizing the 12 remaining taps gave a mean error of 0.00361 at 2x on the
+  moving sequence. Increasing accumulation precision alone gave 0.00372. Restoring the
+  corners reduced it to 0.00299. Estimating each corner from three neighbors reached
+  the same error to five decimal places, with 12 reads per history. In four alternating
+  rounds this took 1.136 and 4.045 ms, against 1.144 and 4.072 ms with all 16 reads.
 - Requantization with the conversion offset folded into the bias saved about 1.7% on its own.
   Converting each integer sum explicitly in the shader lost most of that saving.
 - Removing the low parts of the second input convolution and unrolling the 12-tap border path
-  together reduced the input shader from 37,888 to 34,688 bytes. A rolled border loop with
+  together reduced the input shader from 37,888 to 34,688 bytes before the corner correction.
+  The correction prototype added 384 bytes and kept the same 122 registers. A rolled border loop with
   dynamically indexed FP16 weights needed 128 bytes of extra local storage per invocation.
 - Keeping the eight-row tiles only in the encoder still cost 0.4 to 1.2% at 1080p and 0.8 to 1.9%
   at 4K. The comparison covered both single- and two-row prefetch. Halving the precision of the
@@ -134,6 +150,18 @@ in fast mode. Allocated memory stayed the same.
   compilation of the unused standalone decoder pipeline gave no consistent gain.
 - A four-pixel border around both histories saved bounds checks and cost 1.2 MB at 4K.
   Results matched in exact mode, changed slightly in fast mode and showed no consistent speedup.
+- Storing the original motion alongside the dilated motion, or computing the speed once
+  at input resolution, left total arena size unchanged. Neither variant consistently
+  improved both modes. Processing eight pixels at a time in the exposure kernel reduced
+  its binary size by 32% but did not improve frame time.
+
+### Timings after feature packing
+
+Six alternating rounds on the 5090 with FP16 input took 1.251 and 1.193 ms at 1080p
+and 4.721 and 4.419 ms at 4K, both at 2x. Fast mode before the corner correction took 1.140
+and 4.218 ms in those rounds. In the separate four-round comparison above, redistributing the
+corner weights cost 0.002 ms at 1080p and 0.003 ms at 4K. The combined build with the correction
+took 0.596 ms at 720p and 1.880 ms at 1440p, versus 0.652 and 2.083 ms for the original FP16 build.
 
 ## What helped
 
