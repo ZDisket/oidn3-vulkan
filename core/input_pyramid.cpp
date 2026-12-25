@@ -11,6 +11,9 @@ OIDN_NAMESPACE_BEGIN
     for (int i = 0; i < 5; ++i)
       if (pyramidDesc[i].getRank() != 3)
         throw std::invalid_argument("invalid pyramid level descriptor");
+    if (temporal && (hiddenDesc.getRank() != 3 || hiddenDesc.getH() != pyramidDesc[0].getH() ||
+                     hiddenDesc.getW() != pyramidDesc[0].getW() || hiddenDesc.layout != TensorLayout::hwc))
+      throw std::invalid_argument("invalid hidden state descriptor");
     if (imageH <= 0 || imageW <= 0 ||
         imageH > pyramidDesc[0].getH() || imageW > pyramidDesc[0].getW())
       throw std::invalid_argument("invalid pyramid logical image dimensions");
@@ -54,22 +57,14 @@ OIDN_NAMESPACE_BEGIN
 
   void InputPyramid::setWarpedPrevHidden(const Ref<Tensor>& warpedPrevHidden)
   {
-    if (!warpedPrevHidden || warpedPrevHidden->getRank() != 3 ||
-        warpedPrevHidden->getH() != pyramidDesc[0].getH() ||
-        warpedPrevHidden->getW() != pyramidDesc[0].getW() ||
-        warpedPrevHidden->getLayout() != TensorLayout::hwc ||
-        warpedPrevHidden->getDataType() != DataType::Float16)
+    if (!warpedPrevHidden || warpedPrevHidden->getDesc() != hiddenDesc)
       throw std::invalid_argument("invalid pyramid warped previous hidden tensor");
     this->warpedPrevHidden = warpedPrevHidden;
   }
 
   void InputPyramid::setHistoryHidden(const Ref<Tensor>& historyHidden)
   {
-    if (!historyHidden || historyHidden->getRank() != 3 ||
-        historyHidden->getH() != pyramidDesc[0].getH() ||
-        historyHidden->getW() != pyramidDesc[0].getW() ||
-        historyHidden->getLayout() != TensorLayout::hwc ||
-        historyHidden->getDataType() != DataType::Float16)
+    if (!historyHidden || historyHidden->getDesc() != hiddenDesc)
       throw std::invalid_argument("invalid pyramid hidden history tensor");
     this->historyHidden = historyHidden;
   }

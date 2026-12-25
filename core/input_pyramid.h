@@ -28,6 +28,7 @@ OIDN_NAMESPACE_BEGIN
     int imageH = 0;          // logical (unpadded) output height; padding replicates the edge
     int imageW = 0;          // logical (unpadded) output width; padding replicates the edge
     bool temporal = false;   // temporal variant: learned resample+unjitter + history/hidden blend
+    TensorDesc hiddenDesc;   // shared by the warped and recurrent hidden state
     TensorDesc featuresDesc; // group B features of dec0 (hidden + resample + history); temporal only
   };
 
@@ -49,7 +50,7 @@ OIDN_NAMESPACE_BEGIN
     // history blend blend(acc, warpedPrevOutput, histWeight).
     void setWarpedPrevOutput(const Ref<Tensor>& warpedPrevOutput);
     // Full recurrence: the warped previous hidden state (from InputEmbed) and the hidden history
-    // write target (4ch HWC FP16, read by InputEmbed on the next frame).
+    // write target (4ch HWC, read by InputEmbed on the next frame).
     void setWarpedPrevHidden(const Ref<Tensor>& warpedPrevHidden);
     void setHistoryHidden(const Ref<Tensor>& historyHidden);
     // Scales both history blend weights (color and hidden): the model's accumulation scale, or 0 on

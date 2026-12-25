@@ -37,6 +37,7 @@ OIDN_NAMESPACE_BEGIN
     int tileH = 0, tileW = 0;
     bool isCoopMat = false;
     bool isDirect = false; // whether the kernel accesses the elements of the matrices (see coopmat_direct.glsl)
+    bool fastMode = false;
     bool hasFloatSums = false; // whether the weights allow the faster conversion of the sums (see appendConv())
     bool fusedWithPyramid = false;
     bool fitsPyramid = false;
@@ -58,6 +59,7 @@ OIDN_NAMESPACE_BEGIN
     VulkanPipelineDesc getPipelineDesc() const;
 
     VulkanEngine* engine;
+    bool fastMode;
     bool isFloat16;            // whether the convolutions use FP16 cooperative matrices
     int tileH, tileW;          // pixels which a workgroup computes
     Ref<Buffer> uniformBuffer; // the parameters, followed by the weights and biases in FP32

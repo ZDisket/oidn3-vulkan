@@ -184,7 +184,7 @@ OIDN_NAMESPACE_BEGIN
       // Temporal recurrence (filter-owned tensors; the graph is agnostic to them):
       Ref<Disocclusion> disocclusionOp;   // computes dilated motion + disocc mask + depth slope (runs first)
       Ref<Tensor> historyOutput;          // history: OutputFilter L0 -> InputEmbed (next frame, 4ch HWC FP16)
-      Ref<Tensor> historyHidden;          // history: InputPyramid -> InputEmbed (next frame, 4ch HWC FP16)
+      Ref<Tensor> historyHidden;          // history: InputPyramid -> InputEmbed (next frame, 4ch HWC)
       Ref<Tensor> prevDepthA, prevDepthB; // history ping-pong: dilated depth (Disocclusion)
     };
 

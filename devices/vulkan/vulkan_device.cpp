@@ -307,6 +307,7 @@ OIDN_NAMESPACE_BEGIN
     // OIDN_VULKAN_CONV overrides the selection for testing
     std::string path;
     getEnvVar("OIDN_VULKAN_CONV", path);
+    getEnvVar("OIDN_VULKAN_FAST_MODE", fastMode);
     getEnvVar("OIDN_VULKAN_FLOAT16_INPUT", float16Input); // overrides vulkanFloat16Input
 
     VkPhysicalDeviceDriverProperties driverProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -513,6 +514,8 @@ OIDN_NAMESPACE_BEGIN
   {
     if (const bool* enabled = findFeature(name))
       return *enabled;
+    if (name == "vulkanFastMode")
+      return fastMode;
     if (name == "vulkanFloat16Input")
       return float16Input;
     return Device::getInt(name);
@@ -526,6 +529,11 @@ OIDN_NAMESPACE_BEGIN
         throw Exception(Error::InvalidOperation, "'" + name + "' can be set only if the device was created "
                                                  "from a Vulkan device of the application");
       *enabled = (value != 0);
+      dirty = true;
+    }
+    else if (name == "vulkanFastMode")
+    {
+      fastMode = (value != 0);
       dirty = true;
     }
     else if (name == "vulkanFloat16Input")

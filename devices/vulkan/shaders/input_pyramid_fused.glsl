@@ -12,7 +12,7 @@ ivec2 pyrGetColorPixel(ivec2 p, PyrParams PP)
 }
 float pyrPoolSum(vec2 a, vec2 b) { return ((a.x + a.y) + b.x) + b.y; }
 uint pyrPackH(vec2 v) { return FAST_PACK_HALF ? packHalf2x16(v) : packHalf(v); }
-uvec2 pyrPackH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
+#include "hidden.glsl"
 
 vec4 pyrLoadColor(Image im, int h, int w)
 {
@@ -112,16 +112,11 @@ void runFusedPyramid(int id, ivec2 tileBegin)
       const vec2 histGate = 1.0 / (1.0 + exp(-vec2(logits1[0].y, logits1[1].y)));
 
       {
-        const uvec4 prev = Quads(uvec2(PP.warpedPrevHidden)).d[iPrev >> 1];
         const vec2 weight = 1.0 / (1.0 + exp(-vec2(logits1[0].x, logits1[1].x))) * histGate * PP.accumScale;
         const vec4 h0 = sigmoid(decodeE3M4(codes[0].x));
         const vec4 h1 = sigmoid(decodeE3M4(codes[1].x));
-        const uvec2 v0 = pyrPackH4(fma(vec4(weight.x), unpackHalf4(prev.xy) - h0, h0));
-        const uvec2 v1 = pyrPackH4(fma(vec4(weight.y), unpackHalf4(prev.zw) - h1, h1));
-        if (hasSecond)
-          Quads(uvec2(PP.historyHidden)).d[iPrev >> 1] = uvec4(v0, v1);
-        else
-          Pairs(uvec2(PP.historyHidden)).d[iPrev] = v0;
+        updateHidden(uvec2(PP.warpedPrevHidden), uvec2(PP.historyHidden), iPrev, hasSecond,
+                     weight, h0, h1);
       }
 
       vec4 res[2];

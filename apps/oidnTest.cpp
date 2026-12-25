@@ -198,6 +198,22 @@ TEST_CASE("device parameters", "[device_params]")
     REQUIRE(device.getError() == Error::None);
   }
 
+  SECTION("Vulkan fast mode")
+  {
+    if (device.get<DeviceType>("type") == DeviceType::Vulkan)
+    {
+      DeviceRef fastDevice = makeDevice();
+      REQUIRE(!fastDevice.get<bool>("vulkanFastMode"));
+      fastDevice.set("vulkanFastMode", true);
+      REQUIRE(fastDevice.get<bool>("vulkanFastMode"));
+      REQUIRE(!fastDevice.get<bool>("vulkanFloat16Input"));
+      fastDevice.commit();
+      REQUIRE(fastDevice.getError() == Error::None);
+      if (!std::getenv("OIDN_VULKAN_FAST_MODE"))
+        REQUIRE(fastDevice.get<bool>("vulkanFastMode"));
+    }
+  }
+
   SECTION("verbose round-trip")
   {
     // Setting verbose is ignored if the OIDN_VERBOSE environment variable is set, so skip then

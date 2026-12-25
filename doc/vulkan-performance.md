@@ -61,6 +61,60 @@ These results are for the 5090. The tile sizes still need measurements on other 
   Saturated addition with `packUnorm4x8` lost half the gain of faster requantization. Sampling
   alternate rows for exposure failed the exposure tests and gave no measurable benefit.
 
+## Optional fast mode
+
+`vulkanFastMode` is off by default. See [vulkan.md](vulkan.md) for its precision changes and
+device requirements. These are median GPU ms from a separate interleaved run on the same RTX 5090.
+The first two rows used six rounds and the others used four. Both baseline and exact columns used
+FP16 input. Fast mode enabled FP16 input itself. All three used the same unmodified weights and
+full autoexposure.
+
+| Filter | dc2c649 | Exact FP16 | Fast | Saved vs dc2c649 |
+|---|---:|---:|---:|---:|
+| Temporal 1920x1080 2x | 1.253 | 1.198 | 1.147 | 8.5% |
+| Temporal 3840x2160 2x | 4.718 | 4.435 | 4.186 | 11.3% |
+| Temporal 1280x720 2x | 0.653 | 0.627 | 0.601 | 8.0% |
+| Temporal 2560x1440 2x | 2.085 | 1.975 | 1.894 | 9.2% |
+| Temporal 1920x1080 1x | 1.319 | 1.241 | 1.199 | 9.1% |
+| Spatial 1920x1080 | 1.203 | 1.191 | 1.140 | 5.2% |
+
+The 4K timings varied across sessions, so compare within a row. With fast mode off in this build,
+the exact decoder and input paths still passed the bitwise comparisons. The two hidden tensors
+use 4 bytes per pixel each in fast mode, down from 8. Memory reported by the benchmark fell from
+213 to 197 MB at 1080p and from 848 to 781 MB at 4K.
+
+For the 2x temporal test on rendered 320x180 inputs, six checkpoints through 300 frames with
+a stationary camera agreed with the old FP16 output at 67.3 to 70.3 dB. Three checkpoints
+through 40 frames in motion gave 64.3 to 65.1 dB. The score against the clean image stayed
+within 0.02 dB of the old score at all nine checkpoints. On a 0 to 255 scale after tone mapping,
+the mean absolute change from frame 299 to 300 was 0.1824 before and 0.1823 after.
+
+A separate moving HDR sequence used the ray tracer from `compare_reference.py` at 161x91,
+one sample per pixel and Halton jitter. The PyTorch reference used the embedded weights. All
+56 exact FP16 frames matched the original FP16 output pixel for pixel. The absolute error
+limit of 0.003 in `scripts/validate_temporal.sh` was exceeded on 29 frames by both FP16
+versions and on all 56 by fast mode. The table gives mean absolute errors in linear RGB
+against PyTorch. At 2x, the mean absolute difference between fast and exact after tone mapping
+was 0.105 on a scale of 0 to 255. The largest individual difference was 7.25.
+
+| Scale | Frames | Original FP32 | Original and exact FP16 | Fast |
+|---|---:|---:|---:|---:|
+| 1x | 12 | 0.00341 | 0.00343 | 0.00430 |
+| 2x | 32 | 0.00286 | 0.00287 | 0.00361 |
+| 3x | 12 | 0.00334 | 0.00338 | 0.00353 |
+
+- Requantization with the conversion offset folded into the bias saved about 1.7% on its own.
+  Converting each integer sum explicitly in the shader lost most of that saving.
+- Removing the low parts of the second input convolution and unrolling the 12-tap border path
+  together reduced the input shader from 37,888 to 34,688 bytes. A rolled border loop with
+  dynamically indexed FP16 weights needed 128 bytes of extra local storage per invocation.
+- Keeping the eight-row tiles only in the encoder still cost 0.4 to 1.2% at 1080p and 0.8 to 1.9%
+  at 4K. The comparison covered both single- and two-row prefetch. Halving the precision of the
+  fused color cache for aligned half inputs gave no consistent gain.
+- Removing the 32 or 64 expansion channels ranked least important by weight norms gave only 39
+  to 43 dB agreement with the original on the eighth frame of a moving scene. The standard
+  network retained all its channels.
+
 ## What helped
 
 - **Loading the matrices costs more than multiplying them.** So every matrix of activations is now

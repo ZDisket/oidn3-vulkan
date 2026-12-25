@@ -4,7 +4,7 @@
 
 // Block of the U-Net: quantized convolutions fused into one kernel (see core/conv_block.h), with cooperative matrices
 // whose elements are accessed directly. It needs the layout described in coopmat_direct.glsl, otherwise
-// conv_block_coopmat.comp is used, where more is explained. The results are identical.
+// conv_block_coopmat.comp is used, where more is explained. The default results are identical.
 //
 // The limits of this kernel are the loads of the matrices and the number of its registers, which determines how many
 // subgroups a core runs at a time. Compared to conv_block_coopmat.comp:
@@ -28,9 +28,10 @@ layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Q
   #if defined(TEXTURE)
     layout(set = 0, binding = 0) uniform texture2D colorTex;
   #endif
-  layout(constant_id = 15) const int  PYR_C = 3;
-  layout(constant_id = 16) const bool FAST_PACK_HALF = false;
-  layout(constant_id = 17) const uint PYR_COLOR_FMT = 0u; // 0=generic, 1=halfAligned3/4, 2=float3, 3=float4a
+  layout(constant_id = 16) const int  PYR_C = 3;
+  layout(constant_id = 17) const bool FAST_PACK_HALF = false;
+  layout(constant_id = 18) const uint PYR_COLOR_FMT = 0u; // 0=generic, 1=halfAligned3/4, 2=float3, 3=float4a
+  layout(constant_id = 19) const bool PACKED_HIDDEN = false;
 
   layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer PyrParams
   {
@@ -64,7 +65,8 @@ layout(constant_id = 10) const int  FEAT_WORDS_B = 4;
 layout(constant_id = 11) const int  TW = 16;    // tile
 layout(constant_id = 12) const int  TH = 4;
 layout(constant_id = 13) const int  NUM_SUBGROUPS = 4;
-layout(constant_id = 14) const bool FLOAT_SUMS = true; // the corrections contain the bits of 1.5 * 2^23
+layout(constant_id = 14) const bool FAST_MODE = false;
+layout(constant_id = 15) const bool FLOAT_SUMS = true; // the corrections contain the bits of 1.5 * 2^23
 
 layout(push_constant, std430) uniform Params
 {
@@ -206,22 +208,25 @@ Consts loadConsts(int conv, int oc4, bool withCorr)
   return c;
 }
 
-// Returns the accumulators of 4 output channels scaled and with the bias added. The activations are divided by 256,
-// which is exact, so that a clamp to 0 .. 1 can replace one of the two comparisons for the saturation: this is free.
-precise vec4 requantize(ivec4 acc, Consts c)
+// Returns the accumulators of 4 output channels scaled and with the bias added.
+vec4 requantize(ivec4 acc, Consts c)
 {
   // A sum added to the bits of 1.5 * 2^23 is in the mantissa, which is faster than converting it. This is exact below
   // 2^22, and the order remains right above. The host uses it only if this can not change the saturated outputs.
   const ivec4 sum = acc + c.corr;
+  if (FAST_MODE)
+    return fma(FLOAT_SUMS ? intBitsToFloat(sum) : vec4(sum), c.scale, c.bias);
   precise const vec4 value = FLOAT_SUMS ? intBitsToFloat(sum) - 12582912.0 : vec4(sum);
   precise const vec4 scaled = value * c.scale;
   precise const vec4 result = scaled + c.bias;
   return result;
 }
 
-// Returns the ReLU of 4 output channels divided by 256, rounded to nearest even and saturated
+// The exact path rounds multiples of 1/256 to nearest even. Fast mode uses multiples of 1/255.
 uint packAct(vec4 v)
 {
+  if (FAST_MODE)
+    return packUnorm4x8(v) ^ SIGN;
   precise const vec4 r = min(clamp(v, 0.0, 1.0), 255.0 / 256.0) + 32768.0; // rounds, the integer is in the low bits
   const uvec4 q = floatBitsToUint(r);
   return (q.x + (q.y << 8) + (q.z << 16) + (q.w << 24) - 0x47000000u) ^ SIGN;
@@ -237,10 +242,14 @@ uint packFeat(vec4 v)
   return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
-vec4 unpackAct(uint v)
+vec4 addResidual(vec4 value, uint v)
 {
   v ^= SIGN;
-  return vec4(uvec4(v & 0xffu, (v >> 8) & 0xffu, (v >> 16) & 0xffu, v >> 24));
+  if (FAST_MODE)
+    return fma(unpackUnorm4x8(v), vec4(P.resScale), value);
+  const vec4 a = vec4(uvec4(v & 0xffu, (v >> 8) & 0xffu, (v >> 16) & 0xffu, v >> 24));
+  precise const vec4 result = value + a * P.resScale;
+  return result;
 }
 
 // Stores a pair of words of a pixel of the output of a convolution
@@ -255,9 +264,7 @@ void storePair(int conv, uint x, uint y, uint block, uint c, ivec4 acc0, ivec4 a
   {
     const uint i = pairIndex(x, y, block, TW, OC, PAD_B) + c;
     const uvec2 w = localB[i];
-    precise const vec4 r0 = unpackAct(w.x) * P.resScale, r1 = unpackAct(w.y) * P.resScale;
-    precise const vec4 s0 = v0 + r0, s1 = v1 + r1;
-    localB[i] = uvec2(packAct(s0), packAct(s1));
+    localB[i] = uvec2(packAct(addResidual(v0, w.x)), packAct(addResidual(v1, w.y)));
   }
   else
   {
@@ -288,9 +295,7 @@ void storeWord(int conv, uint x, uint y, uint block, uint c, int n, ivec4 acc, C
   else if (conv == CONV_PROJ)
   {
     const uint i = pairIndex(x, y, block, TW, OC, PAD_B) + c;
-    precise const vec4 r = unpackAct(localB[i][n]) * P.resScale;
-    precise const vec4 s = v + r;
-    localB[i][n] = packAct(s);
+    localB[i][n] = packAct(addResidual(v, localB[i][n]));
   }
   else
   {

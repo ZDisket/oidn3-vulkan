@@ -37,8 +37,8 @@ layout(constant_id = 9) const uint COLOR_FLAGS = 4u;   // 0..3=fixed, 4=runtime 
 layout(constant_id = 10) const bool HAS_EXPOSURE_IMG = true;
 layout(constant_id = 11) const bool FAST_PACK_HALF = false;
 layout(constant_id = 12) const uint IMG_FORMAT = 0u;   // 0=generic, 1=halfAligned, 2=float3, 3=float4a
-
 layout(constant_id = 13) const int ACTUAL_IC = 26; // channels before padding
+layout(constant_id = 14) const bool FAST_MODE = false;
 
 uvec2 packH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
 
@@ -96,9 +96,9 @@ struct Params
 
   uvec2 motion;          // dilated motion, disocclusion and slope: 4 x FP16 HWC, input resolution
   uvec2 historyOutput;   // 4 x FP16 HWC
-  uvec2 historyHidden;   // 4 x FP16 HWC
+  uvec2 historyHidden;   // 4 x FP16 or UNORM8 HWC
   uvec2 warpedPrevOutput; // C x FP16 CHW
-  uvec2 warpedPrevHidden; // 4 x FP16 HWC
+  uvec2 warpedPrevHidden; // 4 x FP16 or UNORM8 HWC
 
   int dstH, dstW;
   int srcH, srcW;        // size of the images
@@ -244,6 +244,29 @@ vec4 catmullRom(float t)
               t2 * (-0.5 + 0.5 * t));
 }
 
+#if defined(FLOAT16)
+// Taps outside the image contribute zero to the filter and the clamp.
+void accumulateHistory(int i, float16_t weight, bool center, bool inside,
+                       inout f16vec4 sumO, inout f16vec4 minO, inout f16vec4 maxO,
+                       inout f16vec4 sumH, inout f16vec4 minH, inout f16vec4 maxH)
+{
+  f16vec4 o = f16vec4(0.0), h = f16vec4(0.0);
+  if (inside)
+  {
+    const uvec2 words = Pairs(P.historyOutput).d[i];
+    o = f16vec4(unpackFloat2x16(words.x), unpackFloat2x16(words.y));
+    h = f16vec4(unpackUnorm4x8(Words(P.historyHidden).d[i]));
+    sumO = fma(o, f16vec4(weight * float16_t(0.5)), sumO);
+    sumH = fma(h, f16vec4(weight), sumH);
+  }
+  if (center)
+  {
+    minO = min(minO, o); maxO = max(maxO, o);
+    minH = min(minH, h); maxH = max(maxH, h);
+  }
+}
+#endif
+
 // Warps the previous output and hidden state to pixel p with a 4x4 Catmull-Rom filter, clamped to the
 // range of the 2x2 taps around the position (deringing). The taps outside the tile are zero.
 void warpHistory(ivec2 p, vec2 motion, out vec4 prevOutput, out vec4 prevHidden)
@@ -255,6 +278,48 @@ void warpHistory(ivec2 p, vec2 motion, out vec4 prevOutput, out vec4 prevHidden)
   const vec4 wy = catmullRom(pos.y - posFloor.y);
   const ivec2 begin = ivec2(P.wDstBegin, P.hDstBegin);
   const ivec2 b = base - begin;
+
+#if defined(FLOAT16)
+  if (FAST_MODE)
+  {
+    // Drop the four corner taps and renormalize. Halve the color weights to keep the signed
+    // intermediate sums in range even for pixels at the FP16 maximum.
+    const float norm = 1.0 / (1.0 - (wx.x + wx.w) * (wy.x + wy.w));
+    const f16vec4 w = f16vec4(wx * norm), h = f16vec4(wy);
+    f16vec4 sumO = f16vec4(0.0), minO = f16vec4(HLF_MAX), maxO = f16vec4(-HLF_MAX);
+    f16vec4 sumH = f16vec4(0.0), minH = f16vec4(1.0), maxH = f16vec4(0.0);
+    if (b.x >= 1 && b.x < P.tileW - 2 && b.y >= 1 && b.y < P.tileH - 2)
+    {
+      [[unroll]] for (int k = 0; k < 16; ++k)
+      {
+        const int kh = k >> 2, kw = k & 3;
+        const bool innerH = kh == 1 || kh == 2, innerW = kw == 1 || kw == 2;
+        if (innerH || innerW)
+        {
+          const int i = (base.y + kh - 1) * P.historyPitch + base.x + kw - 1;
+          accumulateHistory(i, w[kw] * h[kh], innerH && innerW, true, sumO, minO, maxO, sumH, minH, maxH);
+        }
+      }
+    }
+    else
+    {
+      [[unroll]] for (int k = 0; k < 16; ++k)
+      {
+        const int kh = k >> 2, kw = k & 3;
+        const bool innerH = kh == 1 || kh == 2, innerW = kw == 1 || kw == 2;
+        if (!innerH && !innerW)
+          continue;
+        const ivec2 t = b + ivec2(kw - 1, kh - 1);
+        const bool inside = t.x >= 0 && t.x < P.tileW && t.y >= 0 && t.y < P.tileH;
+        const int i = (t.y + begin.y) * P.historyPitch + t.x + begin.x;
+        accumulateHistory(i, w[kw] * h[kh], innerH && innerW, inside, sumO, minO, maxO, sumH, minH, maxH);
+      }
+    }
+    prevOutput = clamp(vec4(sumO) * 2.0, vec4(minO), vec4(maxO));
+    prevHidden = vec4(clamp(sumH, minH, maxH));
+    return;
+  }
+#endif
 
   uvec2 wordsO[16], wordsH[16];
   bool isInside[16];
@@ -355,14 +420,13 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
     coopMatLoad(m, localIn, uint((i * (PIXELS / 16) + int(gl_SubgroupID) * 2 + half) * 128), 8u, \
                 gl_CooperativeMatrixLayoutRowMajor);
 
-  // Adds the biases and applies the ReLU to 4 output channels of conv_a, and splits them into the sum of two matrices
-  // to not lose precision
+  // Split the ReLU result into two matrices for precision. Fast mode keeps just the rounded matrix.
   #define RELU(accum, hi, lo, bias, i0, i1, i2, i3) \
   { \
     precise const vec4 v = clamp(vec4(accum[i0], accum[i1], accum[i2], accum[i3]) + bias, 0.0, HLF_MAX); \
     const vec4 rounded = roundHalf(v); \
     precise const vec4 rest = v - rounded; \
-    const f16vec4 h = f16vec4(rounded), l = f16vec4(rest); \
+    const f16vec4 h = f16vec4(FAST_MODE ? v : rounded), l = f16vec4(rest); \
     hi[i0] = h[0]; hi[i1] = h[1]; hi[i2] = h[2]; hi[i3] = h[3]; \
     lo[i0] = l[0]; lo[i1] = l[1]; lo[i2] = l[2]; lo[i3] = l[3]; \
   }
@@ -396,9 +460,9 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
   // Adds the products of matrix i of the input channels of conv_b
   #define ADD_B(o, i, hi0, lo0, hi1, lo1) \
     LOAD_HALF_WEIGHTS(b, matWeights, uint((4 * IM + o * 4 + i) * 32)) \
-    accum0 = coopMatMulAdd(lo0, b, accum0); \
+    if (!FAST_MODE) accum0 = coopMatMulAdd(lo0, b, accum0); \
     accum0 = coopMatMulAdd(hi0, b, accum0); \
-    accum1 = coopMatMulAdd(lo1, b, accum1); \
+    if (!FAST_MODE) accum1 = coopMatMulAdd(lo1, b, accum1); \
     accum1 = coopMatMulAdd(hi1, b, accum1);
 
   #define STORE_B(o, accum, half, i0, i1, i2, i3) \
@@ -508,7 +572,11 @@ void main()
         [[unroll]] for (int c = C; c < 4; ++c)
           prevOutput[c] = 0.0; // not used
         po = packH4(prevOutput);
-        Pairs(P.warpedPrevHidden).d[p.y * P.warpedPitch + p.x] = packH4(prevHidden);
+        const int i = p.y * P.warpedPitch + p.x;
+        if (FAST_MODE)
+          Words(P.warpedPrevHidden).d[i] = packUnorm4x8(prevHidden);
+        else
+          Pairs(P.warpedPrevHidden).d[i] = packH4(prevHidden);
       }
       else
       {

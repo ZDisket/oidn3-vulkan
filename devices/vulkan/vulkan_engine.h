@@ -159,6 +159,7 @@ OIDN_NAMESPACE_BEGIN
     // Returns whether the elements of the cooperative matrices are where the faster kernels expect them (see
     // coopmat_direct.glsl). The first call submits a kernel to find this out, and waits for it.
     bool isCoopMatDirect(bool isFloat16 = false);
+    bool isFastModeEnabled();
     bool hasFastPackHalf() const { return fastPackHalf; }
 
     // Updates a buffer (up to 64 KB, a multiple of 4 bytes) in the order of the kernels

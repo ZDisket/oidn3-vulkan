@@ -753,6 +753,12 @@ OIDN_NAMESPACE_BEGIN
     return result != 0;
   }
 
+  bool VulkanEngine::isFastModeEnabled()
+  {
+    return device->isFastModeAllowed() && device->isFloat16InputEnabled() &&
+           device->getCoopMatConfig().hasFloat16 && isCoopMatDirect() && isCoopMatDirect(true);
+  }
+
   void VulkanEngine::waitPipelines()
   {
     // Those which failed before do not matter, unless they are used again

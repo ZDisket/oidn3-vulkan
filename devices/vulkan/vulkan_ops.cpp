@@ -190,7 +190,11 @@ OIDN_NAMESPACE_BEGIN
       pipelineDesc.constants[12] = uint32_t(tileH);
       pipelineDesc.constants.push_back(uint32_t(numSubgroups));
       if (isDirect)
+      {
+        fastMode = engine->isFastModeEnabled();
+        pipelineDesc.constants.push_back(uint32_t(fastMode));
         pipelineDesc.constants.push_back(uint32_t(true)); // see finalize()
+      }
       pipelineDesc.requireFullSubgroups = true;
       if (config.requireSubgroupSize)
         pipelineDesc.requiredSubgroupSize = config.subgroupSize;
@@ -336,15 +340,15 @@ OIDN_NAMESPACE_BEGIN
       appendConv(consts, weights, projConv, projConvDesc, 255.f, 255.f * projConvResScale);
     if (isDirect)
     {
-      // The kernel computes the activations, but not the features, in units of 256 (see requantize() in
-      // conv_block_coopmat_direct.comp). There are 4 scales, 4 biases and 4 corrections in turn.
+      // Normalize activations for UNORM packing in fast mode. The exact path divides by a power
+      // of two to preserve rounding. Each group has four scales, four biases and four corrections.
       for (size_t i = 0; i < consts.size(); ++i)
       {
         if (i % 12 >= 8)
           continue;
         float value;
         std::memcpy(&value, &consts[i], sizeof(value));
-        value /= 256.f;
+        value /= fastMode ? 255.f : 256.f;
         std::memcpy(&consts[i], &value, sizeof(value));
       }
     }
@@ -352,9 +356,22 @@ OIDN_NAMESPACE_BEGIN
       appendConv(consts, weights, feConv, feConvDesc, 1984.f);
     if (hasFloatSums)
     {
-      for (size_t i = 0; i < consts.size(); ++i)
-        if (i % 12 >= 8)
-          consts[i] += 0x4b400000u; // 1.5 * 2^23
+      for (size_t i = 0; i < consts.size(); i += 12)
+      {
+        for (size_t k = i; k < i + 4; ++k)
+        {
+          consts[k + 8] += 0x4b400000u; // 1.5 * 2^23
+          if (fastMode)
+          {
+            // Cancel the offset in the bias so the kernel can scale each sum with one FMA.
+            float scale, bias;
+            std::memcpy(&scale, &consts[k], sizeof(scale));
+            std::memcpy(&bias, &consts[k + 4], sizeof(bias));
+            bias = float(double(bias) - 12582912.0 * double(scale));
+            std::memcpy(&consts[k + 4], &bias, sizeof(bias));
+          }
+        }
+      }
     }
     if (isDirect && pipelineDesc.constants.back() != uint32_t(hasFloatSums))
     {
@@ -396,7 +413,7 @@ OIDN_NAMESPACE_BEGIN
     params.consts     = toVulkanPtr(constsBuffer);
     params.H          = spatConvDesc.srcDesc.getH();
     params.W          = spatConvDesc.srcDesc.getW();
-    params.resScale   = isDirect ? projConvResScale / 256.f : projConvResScale;
+    params.resScale   = isDirect && !fastMode ? projConvResScale / 256.f : projConvResScale;
 
     engine->submitKernel(pipeline, &params, ceil_div(params.W, tileW), ceil_div(params.H, tileH), {color});
   }
@@ -460,6 +477,10 @@ OIDN_NAMESPACE_BEGIN
     const VulkanDevice* device = engine->getVulkanDevice();
     isFloat16 = device->isFloat16InputEnabled() && device->getCoopMatConfig().hasFloat16 &&
                 weightADesc.getO() == 64 && weightBDesc.getO() == 32 && engine->isCoopMatDirect(true);
+
+    fastMode = isFloat16 && engine->isFastModeEnabled();
+    if (temporal && fastMode)
+      warpedPrevHiddenDesc.dataType = DataType::UInt8;
 
     // The code of the kernel is long. On NVIDIA it is 6 to 19 % faster if more invocations run it together, probably
     // because the instructions are fetched less often. With FP16 matrices this gains only 2 %, and more than 128 are
@@ -618,7 +639,7 @@ OIDN_NAMESPACE_BEGIN
       uint32_t(weightBDesc.getO()), uint32_t(temporal ? mainC : 3),
       uint32_t(temporal), uint32_t(tileW), uint32_t(tileH), uint32_t(tileW * tileH),
       uint32_t(transferFunc->getType()), flags, hasExp, uint32_t(engine->hasFastPackHalf()),
-      uint32_t(format), uint32_t(weightADesc.getI())
+      uint32_t(format), uint32_t(weightADesc.getI()), uint32_t(fastMode)
     };
     return pipelineDesc;
   }
@@ -795,6 +816,7 @@ OIDN_NAMESPACE_BEGIN
       desc.paramsByteSize = sizeof(InputPyramidParams);
       desc.constants      = {channels, uint32_t(temporal), fastPack};
     }
+    desc.constants.push_back(uint32_t(hiddenDesc.dataType == DataType::UInt8));
     desc.numTextures = texture ? 1 : 0;
     return desc;
   }

@@ -17,9 +17,10 @@ layout(local_size_x = 128) in;
 layout(constant_id = 0) const int  C = 3; // channels of the image
 layout(constant_id = 1) const bool TEMPORAL = false;
 layout(constant_id = 2) const bool FAST_PACK_HALF = false;
+layout(constant_id = 3) const bool PACKED_HIDDEN = false;
 
 uint packH(vec2 v) { return FAST_PACK_HALF ? packHalf2x16(v) : packHalf(v); }
-uvec2 packH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
+#include "hidden.glsl"
 
 layout(push_constant, std430) uniform Params
 {
@@ -27,7 +28,7 @@ layout(push_constant, std430) uniform Params
   Words pyramid[5];
   Words4 features;        // TEMPORAL only from here: group B of dec0
   Words warpedPrevOutput; // C x FP16 CHW
-  Words warpedPrevHidden; // 4 x FP16 HWC
+  Words warpedPrevHidden; // 4 x FP16 or UNORM8 HWC
   Words historyHidden;
   vec2 jitter;
   vec2 invScale;
@@ -124,16 +125,10 @@ vec4[2] computePixels(ivec2 q, ivec4 cacheRect)
   if (q.x <= imageMax.x && q.y <= imageMax.y)
   {
     const int i = q.y * pitch + q.x;
-    const uvec4 prev = Quads(uvec2(P.warpedPrevHidden)).d[i >> 1];
     const vec2 weight = 1.0 / (1.0 + exp(-vec2(logits1[0].x, logits1[1].x))) * histGate * P.accumScale;
     const vec4 h0 = sigmoid(decodeE3M4(codes[0].x));
     const vec4 h1 = sigmoid(decodeE3M4(codes[1].x));
-    const uvec2 v0 = packH4(fma(vec4(weight.x), unpackHalf4(prev.xy) - h0, h0));
-    const uvec2 v1 = packH4(fma(vec4(weight.y), unpackHalf4(prev.zw) - h1, h1));
-    if (q.x < imageMax.x)
-      Quads(uvec2(P.historyHidden)).d[i >> 1] = uvec4(v0, v1);
-    else
-      Pairs(uvec2(P.historyHidden)).d[i] = v0;
+    updateHidden(uvec2(P.warpedPrevHidden), uvec2(P.historyHidden), i, q.x < imageMax.x, weight, h0, h1);
   }
 
   vec4 result[2];

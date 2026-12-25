@@ -180,6 +180,7 @@ OIDN_NAMESPACE_BEGIN
       const auto& inputEmbedAllocs = tensorAllocs[inputEmbedOp.get()];
       warpedPrevOutputAlloc = inputEmbedAllocs.at(1);
       warpedPrevHiddenAlloc = inputEmbedAllocs.at(2);
+      desc.hiddenDesc = warpedPrevHiddenAlloc->desc;
     }
 
     auto op = engine->newInputPyramid(desc);

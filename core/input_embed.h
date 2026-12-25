@@ -86,7 +86,7 @@ OIDN_NAMESPACE_BEGIN
 
     TensorDesc dstDesc;
     TensorDesc warpedPrevOutputDesc; // temporal recurrence: raw warped prev output (mainC ch FP16 chw)
-    TensorDesc warpedPrevHiddenDesc; // temporal recurrence: warped prev hidden (hiddenC ch FP16 hwc)
+    TensorDesc warpedPrevHiddenDesc; // temporal recurrence: warped prev hidden (hiddenC ch hwc)
     Ref<Image> color;
     Ref<Image> albedo;
     Ref<Image> specularAlbedo; // temporal variant only
@@ -102,9 +102,9 @@ OIDN_NAMESPACE_BEGIN
     // Temporal recurrence tensors (temporal variant only)
     Ref<Tensor> dilatedMotionDisoccSlope; // 4ch hwc [mx,my,disocc,depthSlope] Float16, input res
     Ref<Tensor> historyOutput;            // 4ch hwc FP16 previous output (padded to 4), output res
-    Ref<Tensor> historyHidden;            // 4ch hwc FP16 previous hidden state, output res
+    Ref<Tensor> historyHidden;            // 4ch hwc previous hidden state, output res
     Ref<Tensor> warpedPrevOutput;         // mainC ch FP16 chw, output res (this op's second output)
-    Ref<Tensor> warpedPrevHidden;         // hiddenC ch FP16 hwc, output res (this op's third output)
+    Ref<Tensor> warpedPrevHidden;         // hiddenC ch hwc, output res (this op's third output)
     Tile tile;
 
     // Temporal per-frame resample params

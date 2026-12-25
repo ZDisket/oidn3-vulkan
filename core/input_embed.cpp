@@ -170,7 +170,7 @@ OIDN_NAMESPACE_BEGIN
 
     if (!historyOutput || !historyHidden ||
         historyOutput->getDesc() != expectedHistoryDesc ||
-        historyHidden->getDesc() != expectedHistoryDesc ||
+        historyHidden->getDesc() != warpedPrevHiddenDesc ||
         reinterpret_cast<uintptr_t>(historyOutput->getPtr()) % alignof(uint32_t) != 0 ||
         reinterpret_cast<uintptr_t>(historyHidden->getPtr()) % alignof(uint32_t) != 0)
       throw std::invalid_argument("invalid input embedding history tensor");

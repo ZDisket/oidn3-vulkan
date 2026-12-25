@@ -72,7 +72,8 @@ OIDN_NAMESPACE_BEGIN
     bool isNVIDIA() const { return props.vendorID == 0x10DE; }
     size_t getMaxAllocationSize() const { return maxAllocationSize; }
     uint32_t getQueueFamilyIndex() const { return queueFamilyIndex; }
-    bool isFloat16InputEnabled() const { return float16Input && float16Enabled; }
+    bool isFloat16InputEnabled() const { return (float16Input || fastMode) && float16Enabled; }
+    bool isFastModeAllowed() const { return fastMode; }
     bool isStorageImageWriteWithoutFormatEnabled() const { return writeWithoutFormatEnabled; }
 
     VulkanConvPath getConvPath() const { return convPath; }
@@ -116,6 +117,7 @@ OIDN_NAMESPACE_BEGIN
     bool writeWithoutFormatEnabled = false;
     bool float16Enabled = false;
 
+    bool fastMode = false; // allow approximate arithmetic in direct matrix kernels
     bool float16Input = false; // whether the application allows FP16 for the inputs of the network
 
     VulkanConvPath convPath = VulkanConvPath::Integer;

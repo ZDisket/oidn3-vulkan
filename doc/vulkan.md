@@ -69,6 +69,31 @@ order (65 to 67 and 53 to 62 dB), because the network amplifies each different r
 reference is the same as with FP32 within 0.3 dB in all 9 cases. On a device of the application, enable `shaderFloat16`
 and also set `vulkanShaderFloat16`; otherwise the parameter has no effect.
 
+**Fast mode (optional).** Set `vulkanFastMode` on the Vulkan device before committing it.
+The default is off. Fast mode permits FP16 input and approximate arithmetic. If the application
+creates the Vulkan device, enable the same features as for direct cooperative matrices with FP16 input.
+The library checks both matrix layouts on the device. Generic cooperative matrices, dot products
+and integer kernels retain their usual arithmetic. The parameter reports permission to use fast
+mode, just as `vulkanFloat16Input` does for FP16 input.
+
+```cpp
+oidnSetDeviceBool(device, "vulkanFastMode", true);
+oidnCommitDevice(device);
+```
+
+The direct kernels requantize with fused multiply-add and normalized byte packing. The second
+input convolution uses the rounded FP16 activations without their low parts. The temporal filter
+stores four hidden channels in four bytes per pixel. It warps the previous color and hidden state
+with 12 Catmull-Rom taps, omitting the corners and renormalizing the remaining weights. It keeps
+the color history in FP16 and computes exposure from the full image. No weights change.
+
+These choices change the output. On the RTX 5090, agreement with the PyTorch reference was
+63.5 to 65.4 dB for the six temporal cases and 57.2 to 59.4 dB for the three spatial cases.
+Against the clean images, scores were within 0.03 dB of the reference in those tests.
+On a separate moving HDR sequence, the mean absolute error in linear RGB at 2x rose
+from 0.00287 with exact FP16 input to 0.00361 with fast mode. See
+[vulkan-performance.md](vulkan-performance.md) for timings and the sequence comparison.
+
 **Smaller weights.** `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza` makes the temporal filter 3 to 4 % faster
 with cooperative matrices and about 10 % with dot products, and works on all devices. It is
 used only if the application loads the file and passes it before committing the filter:
@@ -109,7 +134,9 @@ python devices/vulkan/tests/compare_reference.py --lib-dir <build>    # in the s
 Always run the comparison with the reference too: it found two bugs which `oidnTest` does not detect.
 
 `OIDN_VULKAN_CONV=coopmat|coopmat-generic|dot|int` selects the implementation of the convolutions; `coopmat-generic` skips the
-kernels with direct access. `OIDN_VULKAN_FLOAT16_INPUT=0|1` overrides `vulkanFloat16Input`. All of these must pass.
+kernels with direct access. `OIDN_VULKAN_FLOAT16_INPUT=0|1` overrides `vulkanFloat16Input`.
+`OIDN_VULKAN_FAST_MODE=0|1` overrides `vulkanFastMode`. Fast mode itself permits FP16 input, so
+set both options to zero to test the default arithmetic. All of these configurations must pass.
 
 `compile_shaders.py` decorates all float arithmetic with `NoContraction`, as otherwise the driver fuses multiplications and
 additions differently in the variants of a shader, and buffers and textures give different output.
