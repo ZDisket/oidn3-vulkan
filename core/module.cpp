@@ -55,7 +55,12 @@ OIDN_NAMESPACE_BEGIN
     void* module = LoadLibraryW(path.c_str());
     SetErrorMode(prevErrorMode);
   #else
-    void* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    int flags = RTLD_NOW | RTLD_LOCAL;
+  #if defined(RTLD_DEEPBIND) && !defined(__SANITIZE_ADDRESS__)
+    // The application may have loaded another version of the library, whose symbols must not be used
+    flags |= RTLD_DEEPBIND;
+  #endif
+    void* module = dlopen(path.c_str(), flags);
   #endif
     if (module == nullptr)
       return false;

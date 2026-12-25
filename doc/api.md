@@ -594,6 +594,43 @@ Type   Name            Default Description
 ------ -------------- -------- -------------------------------------------------
 : Additional parameters supported only by CPU devices.
 
+------ --------------------------------------- -------- ---------------------------------
+Type   Name                                    Default  Description
+------ --------------------------------------- -------- ---------------------------------
+`Bool` `vulkanIntegerDotProduct`               `false`  the `shaderIntegerDotProduct`
+                                                        feature is enabled on the
+                                                        `VkDevice`
+
+`Bool` `vulkanCooperativeMatrix`               `false`  `VK_KHR_cooperative_matrix` and
+                                                        the features it needs here are
+                                                        enabled on the `VkDevice`
+
+`Bool` `vulkanStorageImageWriteWithoutFormat`  `false`  the feature of the same name is
+                                                        enabled on the `VkDevice`; needed
+                                                        only for textures in formats
+                                                        without a GLSL equivalent (e.g.
+                                                        BGRA)
+
+`Bool` `vulkanShaderFloat16`                   `false`  the `shaderFloat16` feature is
+                                                        enabled on the `VkDevice`; used
+                                                        only with `vulkanFloat16Input`
+
+`Bool` `vulkanFloat16Input`                    `false`  allows 16-bit floats in the first
+                                                        layers of the network, which makes
+                                                        the filters about 10% faster on
+                                                        some GPUs and changes the output
+                                                        slightly
+------ --------------------------------------- -------- ---------------------------------
+: Additional parameters supported only by Vulkan devices.
+
+Except for `vulkanFloat16Input`, which can be set for all Vulkan devices, these
+parameters are relevant only for devices created from a `VkDevice` of the
+application, because the library cannot query which features are enabled on it.
+Without them the filters work but are slower. Setting one for a feature that is not
+enabled is an error which only the validation layers report. The optional header
+`oidn_vulkan.h` queries the features, enables them for `vkCreateDevice` and sets
+these parameters; it contains an example.
+
 Note that the CPU device heavily relies on setting the thread affinities to
 achieve optimal performance, so it is highly recommended to leave this option
 enabled. However, this may interfere with the application if that also sets
@@ -720,6 +757,9 @@ Name                     Description
 `OIDN_NUM_THREADS`       overrides `numThreads` device parameter
 `OIDN_SET_AFFINITY`      overrides `setAffinity` device parameter
 `OIDN_NUM_SUBDEVICES`    overrides number of SYCL sub-devices to use (e.g. for Intel® Data Center GPU Max Series)
+`OIDN_VULKAN_LIBRARY`    path of the Vulkan loader to use instead of the one of the system
+`OIDN_VULKAN_CONV`       overrides the implementation of convolutions on Vulkan devices; can be `coopmat`, `dot`, `int`
+`OIDN_VULKAN_PROFILE`    value of 1 prints the GPU time of each kernel on Vulkan devices when the device is released
 `OIDN_VERBOSE`           overrides `verbose` device parameter
 ------------------------ ---------------------------------------------------------------------------
 : Environment variables supported by Open Image Denoise.
@@ -2021,3 +2061,7 @@ Note that the weights determine only the values the filter computes with, not
 the set of input images it accepts: which input images are required is a
 property of the filter type, and remains the same when user-trained weights are
 supplied.
+
+The file `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza` contains smaller weights
+for the `RTViewportTemporalDenoiseUpscale` filter, which are faster at a slightly
+lower quality.

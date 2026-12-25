@@ -1,0 +1,37 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Copies an image between buffers, converting its data type
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant, std430) uniform Params
+{
+  Image src;
+  Image dst;
+  int H, W;
+} P;
+
+void main()
+{
+  const int h = int(gl_GlobalInvocationID.y);
+  const int w = int(gl_GlobalInvocationID.x);
+  if (h >= P.H || w >= P.W)
+    return;
+
+  const vec4 v = loadBuffer(P.src, h, w);
+  if ((P.dst.flags & IMAGE_HALF) != 0u)
+    storeBuffer(P.dst, h, w, packHalf4(v));
+  else
+  {
+    const uint i = (P.dst.offset + uint(h) * P.dst.hStride + uint(w) * P.dst.wStride) >> 2;
+    Words p = Words(P.dst.ptr);
+    for (int c = 0; c < imageC(P.dst); ++c)
+      p.d[i + uint(c)] = floatBitsToUint(v[c]);
+  }
+}

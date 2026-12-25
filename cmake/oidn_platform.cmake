@@ -102,6 +102,10 @@ elseif(UNIX OR MINGW)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # Suppress warning on assumptions made regarding overflow (#146)
     append(OIDN_C_CXX_FLAGS "-Wno-strict-overflow")
+    # Unique symbols are shared by all libraries of a process, even by different versions of this one
+    if(NOT WIN32)
+      append(OIDN_C_CXX_FLAGS "-fno-gnu-unique")
+    endif()
   elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Intel")
     # Disable optimizations in debug mode
     append(OIDN_C_CXX_FLAGS_DEBUG "-O0")
@@ -120,6 +124,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "Inte
   append(OIDN_C_CXX_FLAGS "-Wno-pass-failed")
   # Disable warning: function is not needed and will not be emitted
   append(OIDN_C_CXX_FLAGS "-Wno-unneeded-internal-declaration")
+endif()
+
+if(MINGW)
+  # Same file names as with the other compilers, which the module loader expects
+  set(CMAKE_SHARED_LIBRARY_PREFIX "")
+  set(CMAKE_SHARED_MODULE_PREFIX "")
+  # Do not depend on the DLLs of the GCC runtime, or export it from the libraries, which export everything
+  set(_static_runtime "-static -Wl,--exclude-libs,libstdc++.a:libgcc.a:libgcc_eh.a:libssp.a:libssp_nonshared.a:libpthread.a:libwinpthread.a")
+  append(CMAKE_SHARED_LINKER_FLAGS "${_static_runtime}")
+  append(CMAKE_MODULE_LINKER_FLAGS "${_static_runtime}")
+  append(CMAKE_EXE_LINKER_FLAGS    "-static")
 endif()
 
 if(WIN32)

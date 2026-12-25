@@ -1,0 +1,121 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Averages the luminance of the pixels of a bin of the image (see core/autoexposure.h). A bin has up to
+// 16x16 pixels. An invocation sums rows of bins, whose pixels it loads at once instead of waiting for each
+// of them, and the sums of the rows are added in shared memory, in the same order as in a serial loop.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common_fast.glsl"
+
+const int GROUP_SIZE = 128;
+layout(local_size_x = GROUP_SIZE) in;
+
+const int GW = 4, GH = 2; // bins of a workgroup
+
+const int BIN = 16; // AutoexposureParams::maxBinSize
+
+layout(push_constant, std430) uniform Params
+{
+  Image src;
+  Floats bins;
+  int H, W;
+  int numBinsH, numBinsW;
+} P;
+
+#if defined(TEXTURE)
+  layout(set = 0, binding = 0) uniform texture2D srcTex;
+#endif
+
+shared float rowSums[GW * GH * BIN];
+
+float luminance(vec3 v)
+{
+  const vec3 c = sanitizePositive(v, FLT_MAX);
+  return 0.212671 * c.x + 0.715160 * c.y + 0.072169 * c.z;
+}
+
+#if defined(TEXTURE)
+  #define SUM_ROW(result, flags, misalign) \
+  { \
+    float l[BIN]; \
+    [[unroll]] for (int k = 0; k < BIN; ++k) \
+      l[k] = luminance(LOAD_FAST3(P.src, srcTex, h, min(beginW + k, endW - 1))); \
+    [[unroll]] for (int k = 0; k < BIN; ++k) \
+      result += beginW + k < endW ? l[k] : 0.0; \
+  }
+#else
+  #define SUM_ROW(result, flags, misalign) \
+  { \
+    float l[BIN]; \
+    [[unroll]] for (int k = 0; k < BIN; ++k) \
+      l[k] = luminance(toRGB(loadPixel(P.src.ptr, pixelOffset(P.src, h, min(beginW + k, endW - 1)), \
+                                       flags, misalign), int((flags) & 7u))); \
+    [[unroll]] for (int k = 0; k < BIN; ++k) \
+      result += beginW + k < endW ? l[k] : 0.0; \
+  }
+#endif
+
+float sumRow(int h, int beginW, int endW)
+{
+  float sum = 0.0;
+#if defined(TEXTURE)
+  SUM_ROW(sum, 0u, 0u)
+#else
+  const uint flags = P.src.flags;
+  const uint misalign = imageMisalign(P.src);
+  // The usual formats, without a branch per pixel. The 4th channel is not used.
+  if ((flags & IMAGE_HALF) != 0u && (flags & 7u) >= 3u && (misalign & 7u) == 0u)
+    SUM_ROW(sum, IMAGE_HALF | 4u, 0u)
+  else if ((flags & IMAGE_HALF) == 0u && (flags & 7u) >= 3u)
+    SUM_ROW(sum, 3u, 4u)
+  else
+  {
+    // Not unrolled, to keep the code small
+    for (int w = beginW; w < endW; ++w)
+      sum += luminance(toRGB(loadPixel(P.src.ptr, pixelOffset(P.src, h, w), flags, misalign),
+                             int(flags & 7u)));
+  }
+#endif
+  return sum;
+}
+
+void main()
+{
+  const int id = int(gl_LocalInvocationIndex);
+  const ivec2 binBegin = ivec2(gl_WorkGroupID.xy) * ivec2(GW, GH);
+
+  // 1. Sums of the rows of the bins
+  for (int i = id; i < GW * GH * BIN; i += GROUP_SIZE)
+  {
+    const int b = i / BIN;
+    const ivec2 bin = binBegin + ivec2(b % GW, b / GW);
+    float sum = 0.0;
+    if (bin.y < P.numBinsH && bin.x < P.numBinsW)
+    {
+      const int h = bin.y * P.H / P.numBinsH + i % BIN;
+      if (h < (bin.y + 1) * P.H / P.numBinsH)
+        sum = sumRow(h, bin.x * P.W / P.numBinsW, (bin.x + 1) * P.W / P.numBinsW);
+    }
+    rowSums[i] = sum;
+  }
+  barrier();
+
+  // 2. Averages of the bins
+  for (int b = id; b < GW * GH; b += GROUP_SIZE)
+  {
+    const ivec2 bin = binBegin + ivec2(b % GW, b / GW);
+    if (bin.y >= P.numBinsH || bin.x >= P.numBinsW)
+      continue;
+
+    float sum = 0.0;
+    [[unroll]] for (int k = 0; k < BIN; ++k)
+      sum += rowSums[b * BIN + k];
+
+    const int sizeH = (bin.y + 1) * P.H / P.numBinsH - bin.y * P.H / P.numBinsH;
+    const int sizeW = (bin.x + 1) * P.W / P.numBinsW - bin.x * P.W / P.numBinsW;
+    P.bins.d[bin.y * P.numBinsW + bin.x] = sum / float(sizeH * sizeW);
+  }
+}

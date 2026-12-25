@@ -1,0 +1,326 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Kernel-predicting filter of one pyramid level, blended with the learned 2x2 upsample of the coarser
+// filtered level (see core/output_filter.h). An invocation computes 2 pixels of a row, which share a
+// word of the FP16 tensors.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common_fast.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const int  K = 3;            // filter size (3 or 5)
+layout(constant_id = 1) const int  C = 3;            // channels of the image
+layout(constant_id = 2) const bool BLEND = true;     // all levels but the coarsest
+layout(constant_id = 3) const bool TO_IMAGE = false; // the finest level
+layout(constant_id = 4) const bool HISTORY = false;  // store the output history
+layout(constant_id = 5) const int  FEAT_WORDS = 4;   // words per pixel of the features (4 or 8)
+
+const int KK = K * K;
+const int R  = K / 2;
+
+layout(push_constant, std430) uniform Params
+{
+  Words fine;
+  Words4 features; // E3M4 logits: K*K taps, 4 upsample taps, blend weight
+  Words coarse;    // BLEND only
+  Words dst;       // not TO_IMAGE
+  Words history;   // HISTORY only: 4 x FP16 per pixel
+  Image dstImage;  // TO_IMAGE only
+  int H, W;        // size of the level
+  int finePitch, coarsePitch, dstPitch; // in pixels
+  int featH, featPitch;
+  int outH, outW;  // size of the destination
+} P;
+
+#if defined(TEXTURE)
+  layout(set = 0, binding = 0, rgba32f) uniform writeonly image2D dstTex; // the format gets patched
+#endif
+
+// Returns the FP16 values of max(v, 0) from those of v
+uvec2 clampHalf4(uvec2 v)
+{
+  return v & ~(((v >> 15) & 0x00010001u) * 0xffffu);
+}
+
+#if !defined(TEXTURE)
+
+// Stores a pixel from FP16 values. The words with channels of only this pixel are stored without atomics.
+// The bytes between the pixels are not changed.
+void storePixel(int h, int w, uvec2 v)
+{
+  const uint flags = P.dstImage.flags;
+  const uint misalign = imageMisalign(P.dstImage);
+  const int channels = int(flags & 7u);
+  const uint offset = pixelOffset(P.dstImage, h, w);
+  const uint i = offset >> 2;
+  Words p = Words(P.dstImage.ptr);
+
+  if ((flags & IMAGE_HALF) != 0u)
+  {
+    if (channels == 4 && (misalign & 7u) == 0u)
+      Pairs(P.dstImage.ptr).d[offset >> 3] = v;
+    else if ((misalign & 2u) == 0u || (offset & 2u) == 0u)
+    {
+      const bool exclusive = P.dstImage.wStride >= uint(channels + 1) * 2u;
+      if (channels > 1)
+        p.d[i] = v.x;
+      if (channels == 4)
+        p.d[i + 1u] = v.y;
+      else if (channels != 2)
+      {
+        // The last channel is alone in the lower half of a word
+        const uint last = channels == 1 ? v.x : v.y;
+        const uint iLast = channels == 1 ? i : i + 1u;
+        if (exclusive)
+          p.d[iLast] = (p.d[iLast] & 0xffff0000u) | (last & 0xffffu);
+        else
+          storeHalf(p, iLast * 4u, last & 0xffffu);
+      }
+    }
+    else
+    {
+      storeHalf(p, offset, v.x & 0xffffu);
+      if (channels == 2)
+        storeHalf(p, offset + 2u, v.x >> 16);
+      if (channels > 2)
+        p.d[i + 1u] = (v.x >> 16) | (v.y << 16);
+      if (channels > 3)
+        storeHalf(p, offset + 6u, v.y >> 16);
+    }
+  }
+  else
+  {
+    const uvec4 f = floatBitsToUint(unpackHalf4(v));
+    if (channels == 4 && (misalign & 15u) == 0u)
+      Quads(P.dstImage.ptr).d[offset >> 4] = f;
+    else
+    {
+      p.d[i] = f.x;
+      if (channels > 1) p.d[i + 1u] = f.y;
+      if (channels > 2) p.d[i + 2u] = f.z;
+      if (channels > 3) p.d[i + 3u] = f.w;
+    }
+  }
+}
+
+// Stores the pixels w and w + 1 (w is even)
+void storePixels(int h, int w, uvec2 a, uvec2 b)
+{
+  const uint flags = P.dstImage.flags;
+  if (flags == (IMAGE_HALF | 3u) && P.dstImage.wStride == 6u)
+  {
+    // Packed: both pixels together are 3 words
+    const uint offset = pixelOffset(P.dstImage, h, w);
+    const uint i = offset >> 2;
+    Words p = Words(P.dstImage.ptr);
+    if ((offset & 2u) == 0u)
+    {
+      p.d[i]      = a.x;
+      p.d[i + 1u] = (a.y & 0xffffu) | (b.x << 16);
+      p.d[i + 2u] = (b.x >> 16) | (b.y << 16);
+    }
+    else
+    {
+      storeHalf(p, offset, a.x & 0xffffu);
+      p.d[i + 1u] = (a.x >> 16) | (a.y << 16);
+      p.d[i + 2u] = b.x;
+      storeHalf(p, offset + 10u, b.y & 0xffffu);
+    }
+  }
+  else
+  {
+    storePixel(h, w, a);
+    storePixel(h, w + 1, b);
+  }
+}
+
+#endif
+
+void main()
+{
+  const int h = int(gl_GlobalInvocationID.y);
+  const int w = int(gl_GlobalInvocationID.x) * 2;
+  if (h >= P.outH || w >= P.outW)
+    return;
+
+  // 1. Logits of the features, zero past the tensor. The words of the filter taps are followed by one with the
+  // last tap and 3 upsample taps, and one with the last upsample tap and the blend weight.
+  const int LAST = KK / 4;
+  uvec4 codes[2][2];
+  [[unroll]] for (int j = 0; j < 2; ++j)
+  {
+    codes[j][0] = uvec4(0u);
+    codes[j][1] = uvec4(0u);
+    if (h < P.featH)
+    {
+      const int i = (h * P.featPitch + w + j) * (FEAT_WORDS / 4);
+      codes[j][0] = P.features.d[i];
+      if (FEAT_WORDS > 4)
+        codes[j][1] = P.features.d[i + 1];
+    }
+  }
+
+  // Filter weights: softmax, which is normalized after the filter
+  vec4 taps[2][7];
+  vec4 lastLogits[2];
+  float rcpSum[2];
+  [[unroll]] for (int j = 0; j < 2; ++j)
+  {
+    vec4 maxLogits = vec4(-FLT_MAX);
+    [[unroll]] for (int k = 0; k < LAST; ++k)
+    {
+      taps[j][k] = decodeE3M4(codes[j][k >> 2][k & 3]);
+      maxLogits = max(maxLogits, taps[j][k]);
+    }
+    lastLogits[j] = decodeE3M4(codes[j][LAST >> 2][LAST & 3]);
+    const float maxLogit = max(max(max(maxLogits.x, maxLogits.y), max(maxLogits.z, maxLogits.w)), lastLogits[j].x);
+
+    vec4 sums = vec4(0.0);
+    [[unroll]] for (int k = 0; k < LAST; ++k)
+    {
+      taps[j][k] = exp(taps[j][k] - maxLogit);
+      sums += taps[j][k];
+    }
+    taps[j][LAST] = vec4(exp(lastLogits[j].x - maxLogit), 0.0, 0.0, 0.0);
+    rcpSum[j] = 1.0 / (((sums.x + sums.y) + (sums.z + sums.w)) + taps[j][LAST].x);
+  }
+
+  // 2. Filter the fine level, clamped to the edge: 3 words, i.e. the pixels w - 2 .. w + 3, of each row
+  vec4 result[2] = vec4[2](vec4(0.0), vec4(0.0));
+  {
+    const bool atBegin = w == 0, atEnd = w + 2 >= P.W;
+    const int pitch = P.finePitch >> 1; // in words
+    const ivec3 wTap = ivec3(atBegin ? 0 : w - 2, w, atEnd ? P.W - 2 : w + 2) >> 1;
+    [[unroll]] for (int kh = 0; kh < K; ++kh)
+    {
+      const int hTap = clampIndex(h + kh - R, P.H);
+      vec4 row[6] = vec4[6](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+      [[unroll]] for (int c = 0; c < C; ++c)
+      {
+        const ivec3 i = (c * P.H + hTap) * pitch + wTap;
+        const vec2 v0 = unpackHalf(P.fine.d[i.x]);
+        const vec2 v1 = unpackHalf(P.fine.d[i.y]);
+        const vec2 v2 = unpackHalf(P.fine.d[i.z]);
+        row[0][c] = v0.x;
+        row[1][c] = atBegin ? v0.x : v0.y;
+        row[2][c] = v1.x;
+        row[3][c] = v1.y;
+        row[4][c] = atEnd ? v2.y : v2.x;
+        row[5][c] = v2.y;
+      }
+      [[unroll]] for (int kw = 0; kw < K; ++kw)
+      {
+        const int k = kh * K + kw;
+        [[unroll]] for (int j = 0; j < 2; ++j)
+          result[j] = fma(row[2 - R + kw + j], vec4(taps[j][k >> 2][k & 3]), result[j]);
+      }
+    }
+    [[unroll]] for (int j = 0; j < 2; ++j)
+      result[j] *= rcpSum[j];
+  }
+
+  // 3. Blend with the learned upsample of the coarse level
+  if (BLEND)
+  {
+    const int coarseH = P.H >> 1, coarseW = P.W >> 1;
+    const int hc0 = ((h + 1) >> 1) - 1; // floor((h - 1) / 2)
+    const int h0 = clampIndex(hc0, coarseH);
+    const int h1 = clampIndex(hc0 + 1, coarseH);
+
+    // Columns a - 1, a and a + 1 of the rows h0 and h1, where the 2 pixels use the first and the last two
+    vec4 coarse[2][3];
+    // These are always in 2 words
+    const int a = w >> 1;
+    const int wBegin = max(a - 1, 0), wEnd = min(a + 1, coarseW - 1);
+    const int word0 = wBegin >> 1, word1 = wEnd >> 1;
+    const bool beginOdd = (wBegin & 1) != 0, endOdd = (wEnd & 1) != 0, odd = (a & 1) != 0;
+    const bool aIn0 = (a >> 1) == word0;
+    const int pitch = P.coarsePitch >> 1;
+    [[unroll]] for (int r = 0; r < 2; ++r)
+    {
+      [[unroll]] for (int c = 0; c < 3; ++c)
+        coarse[r][c] = vec4(0.0);
+      [[unroll]] for (int c = 0; c < C; ++c)
+      {
+        const int i = (c * coarseH + (r == 0 ? h0 : h1)) * pitch;
+        const vec2 v0 = unpackHalf(P.coarse.d[i + word0]);
+        const vec2 v1 = unpackHalf(P.coarse.d[i + word1]);
+        const vec2 va = aIn0 ? v0 : v1;
+        coarse[r][0][c] = beginOdd ? v0.y : v0.x;
+        coarse[r][1][c] = odd      ? va.y : va.x;
+        coarse[r][2][c] = endOdd   ? v1.y : v1.x;
+      }
+    }
+
+    [[unroll]] for (int j = 0; j < 2; ++j)
+    {
+      const vec4 next = decodeE3M4(codes[j][(LAST + 1) >> 2][(LAST + 1) & 3]);
+      const vec4 logits = vec4(lastLogits[j].yzw, next.x);
+      const vec4 e = exp(logits - max(max(logits.x, logits.y), max(logits.z, logits.w)));
+      const float blendWeight = sigmoid(next.y);
+
+      vec4 up = coarse[0][j] * e.x;
+      up = fma(coarse[0][j + 1], vec4(e.y), up);
+      up = fma(coarse[1][j],     vec4(e.z), up);
+      up = fma(coarse[1][j + 1], vec4(e.w), up);
+      up *= 1.0 / ((e.x + e.y) + (e.z + e.w));
+      result[j] = fma(vec4(blendWeight), up - result[j], result[j]);
+    }
+  }
+
+  // The missing channels are not computed
+  [[unroll]] for (int c = C; c < 4; ++c)
+  {
+    result[0][c] = 0.0;
+    result[1][c] = 0.0;
+  }
+
+  // 4. Store
+  if (TO_IMAGE)
+  {
+    const bool both = w + 1 < P.outW;
+    // The history keeps the output before it is clamped to >= 0
+    const uvec2 v0 = packHalf4(result[0]);
+    const uvec2 v1 = packHalf4(result[1]);
+    if (HISTORY)
+    {
+      const int i = h * P.dstPitch + w;
+      if (both)
+        Quads(uvec2(P.history)).d[i >> 1] = uvec4(v0, v1);
+      else
+        Pairs(uvec2(P.history)).d[i] = v0;
+    }
+
+    // The output is rounded to FP16, the precision of the levels, also for an FP32 destination.
+    // This removes the rounding errors of the filter: filtering equal values is exact.
+    const uvec2 o0 = clampHalf4(v0);
+    const uvec2 o1 = clampHalf4(v1);
+  #if defined(TEXTURE)
+    vec4 f0 = unpackHalf4(o0);
+    vec4 f1 = unpackHalf4(o1);
+    if (C < 4)
+    {
+      f0.w = 1.0;
+      f1.w = 1.0;
+    }
+    const ivec2 p = ivec2(P.dstImage.ptr) + ivec2(w, h);
+    imageStore(dstTex, p, f0);
+    if (both)
+      imageStore(dstTex, p + ivec2(1, 0), f1);
+  #else
+    if (both)
+      storePixels(h, w, o0, o1);
+    else
+      storePixel(h, w, o0);
+  #endif
+  }
+  else
+  {
+    [[unroll]] for (int c = 0; c < C; ++c)
+      P.dst.d[((c * P.H + h) * P.dstPitch + w) >> 1] = packHalf(vec2(result[0][c], result[1][c]));
+  }
+}

@@ -513,14 +513,15 @@ Type        Name               Default Description
 : Parameters supported by the `RTLightmapDenoise` filter.
 
 
-Direct3D 12 and Vulkan Devices
-------------------------------
+Direct3D 12 Devices
+-------------------
 
-The Direct3D 12 and Vulkan backends are *not implemented yet*. Their API is
-declared in `oidn.h` and `oidn.hpp` and documented in `doc/api.md`, but these
-devices are never supported, and the `OIDN_DEVICE_D3D12` and `OIDN_DEVICE_VULKAN`
-CMake options are commented out in `CMakeLists.txt`. The text below depends on the
-implementation, so it must be reviewed before using it.
+The Direct3D 12 backend is *not implemented yet*. Its API is declared in `oidn.h`
+and `oidn.hpp` and documented in `doc/api.md`, but these devices are never
+supported, and the `OIDN_DEVICE_D3D12` CMake option is commented out in
+`CMakeLists.txt`. The text below depends on the implementation, so it must be
+reviewed before using it. What it says about Vulkan devices holds for the
+implemented Vulkan backend.
 
 ### Belongs in: the `Buffers` section, in the note about the supported storage modes
 
@@ -552,11 +553,6 @@ The supported GPUs and operating systems must be added.
     `oidnExecuteD3D12FilterAsync` API function, and buffers can be imported with
     `oidnNewSharedBufferFromD3D12`. Devices are created from an application
     `ID3D12Device` with `oidnNewD3D12Device`
--   Added a Vulkan device backend (`OIDN_DEVICE_TYPE_VULKAN`). Filters can be
-    recorded directly into command buffers of the application with the new
-    `oidnExecuteVulkanFilterAsync` API function, and buffers can be imported with
-    `oidnNewSharedBufferFromVulkan`. Devices are created from an application
-    `VkDevice` and a queue for internal operations with `oidnNewVulkanDevice`
 
 
 System Requirements for Non-Intel GPUs

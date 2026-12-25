@@ -34,13 +34,12 @@ include(oidn_common)
 
 # Devices
 #option(OIDN_DEVICE_CPU "Enable CPU device." ON)
+option(OIDN_DEVICE_VULKAN "Enable Vulkan device." ON)
 if(NOT APPLE)
   if(OIDN_ARCH STREQUAL "X64")
-    #option(OIDN_DEVICE_SYCL "Enable SYCL device." OFF)
-    option(OIDN_DEVICE_SYCL "Enable SYCL device." ON)
+    option(OIDN_DEVICE_SYCL "Enable SYCL device." OFF)
     #if(WIN32)
     #  option(OIDN_DEVICE_D3D12 "Enable D3D12 device." ON)
-    #  option(OIDN_DEVICE_VULKAN "Enable Vulkan device." ON)
     #endif()
   endif()
   #option(OIDN_DEVICE_CUDA "Enable CUDA device." OFF)
@@ -49,8 +48,12 @@ elseif(OIDN_ARCH STREQUAL "ARM64")
   #option(OIDN_DEVICE_METAL "Enable Metal device." OFF)
 endif()
 
-# Textures: supported by the SYCL device on Windows, if the compiler supports ESIMD typed image access
+# Textures: supported by the Vulkan device, and by the SYCL device on Windows, if the compiler supports
+# ESIMD typed image access. The setting is common to all devices.
 set(OIDN_TEXTURE OFF)
+if(OIDN_DEVICE_VULKAN AND NOT OIDN_DEVICE_SYCL)
+  set(OIDN_TEXTURE ON)
+endif()
 if(WIN32 AND OIDN_DEVICE_SYCL)
   include(CheckCXXSourceCompiles)
   set(CMAKE_REQUIRED_FLAGS "-fsycl -fsycl-device-only")

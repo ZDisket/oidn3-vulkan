@@ -1049,6 +1049,16 @@ OIDN_NAMESPACE_BEGIN
       auto scratchArena = device->getSubdevice(instanceID)->newScratchArena(scratchByteSize);
       auto scratch = scratchArena->newBuffer(scratchByteSize);
 
+      // Set the input images. This is done again at every execution, but some devices select the kernels by
+      // the kind of the images, and can then compile them already when finalizing the operations.
+      inputEmbed->setSrc(color, albedo, specularAlbedo, normal, roughness, motionBack,
+                         hdr ? exposureImage : nullptr);
+      inputPyramid->setColor(color);
+      if (temporal)
+        disocclusionOp->setSrc(motionBack, depth);
+      if (instanceID == 0 && hdr)
+        autoexposure->setSrc(color);
+
       // Set the scratch buffer for the graph and the global operations
       graph->setScratch(scratch);
       if (instanceID == 0 && hdr)

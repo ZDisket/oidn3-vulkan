@@ -1,0 +1,84 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Computes products of cooperative matrices in the same way as the kernels which access the elements directly, so
+// that the host can check whether the driver has the layout of the elements described in coopmat_direct.glsl.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "coopmat_direct.glsl"
+
+layout(local_size_x = 32) in;
+
+layout(push_constant, std430) uniform Params
+{
+  Words4 weights;
+  Words act; // 16 pixels x 32 input channels
+  Words dst; // 16 pixels x 16 output channels
+} P;
+
+shared uvec2 localAct[16 * 4]; // as in conv_block_coopmat_direct.comp
+
+void store(int i, bool valid, ivec4 v)
+{
+  const uint c = gl_SubgroupInvocationID & 3u, r = (gl_SubgroupInvocationID >> 2) + i * 8;
+  [[unroll]] for (int k = 0; k < 4; ++k)
+    P.dst.d[r * 16u + c * 4u + k] = valid ? uint(v[k]) : 0x80000000u;
+}
+
+void main()
+{
+  const uint id = gl_SubgroupInvocationID;
+
+#if defined(FLOAT16)
+  // Two layers, as the second one also writes elements of its input
+  HalfInputMat a;
+  HalfWeightMat b;
+  HalfAccumMat accum = HalfAccumMat(0.0);
+  const bool valid = gl_SubgroupSize == 32 && a.length() == 8 && b.length() == 8 && accum.length() == 8;
+  if (valid)
+  {
+    const uint c = id & 3u, r = id >> 2;
+    [[unroll]] for (int i = 0; i < 2; ++i)
+    {
+      // 16 input channels in the order of the columns
+      const uint w = P.act.d[(r + i * 8) * 8 + c];
+      const f16vec4 v = f16vec4(i8vec4(unpack8(int(w))));
+      if (i == 0)
+      {
+        a[0] = v[0]; a[1] = v[1]; a[2] = v[2]; a[3] = v[3];
+      }
+      else
+      {
+        a[4] = v[0]; a[5] = v[1]; a[6] = v[2]; a[7] = v[3];
+      }
+    }
+    LOAD_HALF_WEIGHTS(b, P.weights, 0u)
+    accum = coopMatMulAdd(a, b, accum);
+  }
+  store(0, valid, ivec4(accum[0], accum[1], accum[2], accum[3]));
+  store(1, valid, ivec4(accum[4], accum[5], accum[6], accum[7]));
+#else
+  [[unroll]] for (int i = 0; i < 2; ++i)
+  {
+    const uint j = id + i * 32; // pixel * 4 + word pair
+    localAct[j] = uvec2(P.act.d[(j >> 2) * 8u + (j & 3u)], P.act.d[(j >> 2) * 8u + 4u + (j & 3u)]);
+  }
+  barrier();
+
+  ActMat a;
+  WeightMat b;
+  AccumMat accum = AccumMat(0);
+  const bool valid = gl_SubgroupSize == 32 && a.length() == 16 && b.length() == 16 && accum.length() == 8;
+  if (valid)
+  {
+    coopMatLoad(a, localAct, 0u, 4u, gl_CooperativeMatrixLayoutRowMajor);
+    LOAD_WEIGHTS(b, P.weights, 0u)
+    accum = coopMatMulAdd(a, b, accum);
+  }
+  store(0, valid, ivec4(accum[0], accum[1], accum[2], accum[3]));
+  store(1, valid, ivec4(accum[4], accum[5], accum[6], accum[7]));
+#endif
+}

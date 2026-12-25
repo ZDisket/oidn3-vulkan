@@ -1,0 +1,252 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Input pyramid (see core/input_pyramid.h): level 0 is the color, or the learned resample of the color
+// blended with the warped previous output in the temporal variant, which also updates the hidden state.
+// Each of the other levels is the 2x2 average pool of the finer one. A workgroup computes a block of
+// 16x32 pixels of level 0, which is a word (2 pixels) of level 4. The levels are kept in shared memory
+// until they are pooled.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common_fast.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(constant_id = 0) const int  C = 3; // channels of the image
+layout(constant_id = 1) const bool TEMPORAL = false;
+
+layout(push_constant, std430) uniform Params
+{
+  Image color;            // low-res in the temporal variant
+  Words pyramid[5];
+  Words4 features;        // TEMPORAL only from here: group B of dec0
+  Words warpedPrevOutput; // C x FP16 CHW
+  Words warpedPrevHidden; // 4 x FP16 HWC
+  Words historyHidden;
+  vec2 jitter;
+  vec2 invScale;
+  float accumScale;       // 0 on the first frame after a reset
+  uint imageSize;         // logical output size - 1: W | H << 16
+  uint colorSize;         // size - 1 of the color: W | H << 16
+  uint tileSize;          // size of level 0 / 32: W | H << 16
+} P;
+
+#if defined(TEXTURE)
+  layout(set = 0, binding = 0) uniform texture2D colorTex;
+#endif
+
+ivec2 getSize(uint v) { return ivec2(v & 0xffffu, v >> 16); }
+
+const int BH = 16, BW = 16; // rows and words per row of the block of level 0
+
+// Words of the levels: [row][word][channel]
+shared uint local0[BH * BW * C];
+shared uint local1[(BH * BW * C) / 4];
+shared uint local2[(BH * BW * C) / 16];
+shared uint local3[(BH * BW * C) / 64];
+
+vec4 sanitizeColor(vec4 v) { return sanitizePositive(v, HLF_MAX); }
+
+vec4 loadColor(ivec2 p) { return sanitizeColor(LOAD_FAST(P.color, colorTex, p.y, p.x)); }
+
+// Sanitized color under the block and 1 pixel around it. The color is not larger than the output, so the 32x16
+// pixels of the block are within 32x16 pixels of it. The array has a row and a column to spare, as the
+// rounding of the positions could add one.
+const int CACHE_SIZE = TEMPORAL ? 35 * 19 : 1;
+shared vec2  cacheXY[CACHE_SIZE];
+shared float cacheZ[C > 2 ? CACHE_SIZE : 1];
+shared float cacheW[C > 3 ? CACHE_SIZE : 1];
+
+// Returns the pixel of the color under pixel p of level 0
+ivec2 getColorPixel(ivec2 p)
+{
+  return ivec2(floor((vec2(p) + 0.5) * P.invScale + P.jitter));
+}
+
+// Returns the part of the color in the cache: begin, size
+ivec4 getCacheRect(ivec2 blockBegin)
+{
+  const ivec2 imageMax = getSize(P.imageSize), colorMax = getSize(P.colorSize);
+  const ivec2 first = min(blockBegin, imageMax), last = min(blockBegin + ivec2(2 * BW, BH) - 1, imageMax);
+  const ivec2 begin = clamp(getColorPixel(first) - 1, ivec2(0), colorMax);
+  const ivec2 end   = clamp(getColorPixel(last)  + 1, ivec2(0), colorMax);
+  return ivec4(begin, end - begin + 1);
+}
+
+void fillCache(int id, ivec4 rect)
+{
+  const int size = rect.z * rect.w;
+  for (int i = id; i < size; i += 128)
+  {
+    const int y = i / rect.z;
+    const vec4 v = loadColor(rect.xy + ivec2(i - y * rect.z, y));
+    cacheXY[i] = v.xy;
+    if (C > 2) cacheZ[i] = v.z;
+    if (C > 3) cacheW[i] = v.w;
+  }
+}
+
+vec4 loadCache(int i)
+{
+  vec4 v = vec4(cacheXY[i], 0.0, 0.0);
+  if (C > 2) v.z = cacheZ[i];
+  if (C > 3) v.w = cacheW[i];
+  return v;
+}
+
+// Returns the pixels q and q + (1, 0) of level 0, clamped to the image, in the temporal variant (q.x is even)
+vec4[2] computePixels(ivec2 q, ivec4 cacheRect)
+{
+  const ivec2 imageMax = getSize(P.imageSize);
+  const int pitch = getSize(P.tileSize).x * 32;
+  const int H = getSize(P.tileSize).y * 32;
+  const ivec2 p[2] = ivec2[2](min(q, imageMax), min(q + ivec2(1, 0), imageMax));
+
+  // Hidden state, hidden blend, history gate, 9 resample taps, history blend
+  const uvec4 codes[2] = uvec4[2](P.features.d[p[0].y * pitch + p[0].x], P.features.d[p[1].y * pitch + p[1].x]);
+
+  // Both pixels are in the same words
+  const int iPrev = p[0].y * pitch + p[0].x;
+  uvec4 prevWords = uvec4(0u);
+  [[unroll]] for (int c = 0; c < C; ++c)
+    prevWords[c] = P.warpedPrevOutput.d[(c * H * pitch + iPrev) >> 1];
+
+  const vec4 logits1[2] = vec4[2](decodeE3M4(codes[0].y), decodeE3M4(codes[1].y));
+  const vec2 histGate = 1.0 / (1.0 + exp(-vec2(logits1[0].y, logits1[1].y)));
+
+  // Update the hidden state of the pixels inside the image
+  if (q.x <= imageMax.x && q.y <= imageMax.y)
+  {
+    const int i = q.y * pitch + q.x;
+    const uvec4 prev = Quads(uvec2(P.warpedPrevHidden)).d[i >> 1];
+    const vec2 weight = 1.0 / (1.0 + exp(-vec2(logits1[0].x, logits1[1].x))) * histGate * P.accumScale;
+    const vec4 h0 = sigmoid(decodeE3M4(codes[0].x));
+    const vec4 h1 = sigmoid(decodeE3M4(codes[1].x));
+    const uvec2 v0 = packHalf4(fma(vec4(weight.x), unpackHalf4(prev.xy) - h0, h0));
+    const uvec2 v1 = packHalf4(fma(vec4(weight.y), unpackHalf4(prev.zw) - h1, h1));
+    if (q.x < imageMax.x)
+      Quads(uvec2(P.historyHidden)).d[i >> 1] = uvec4(v0, v1);
+    else
+      Pairs(uvec2(P.historyHidden)).d[i] = v0;
+  }
+
+  vec4 result[2];
+  const ivec2 colorMax = getSize(P.colorSize);
+  [[unroll]] for (int j = 0; j < 2; ++j)
+  {
+    // Learned 3x3 resample of the color
+    const vec4 logits2 = decodeE3M4(codes[j].z);
+    const vec4 logits3 = decodeE3M4(codes[j].w);
+    vec4 tapsA = vec4(logits1[j].zw, logits2.xy);
+    vec4 tapsB = vec4(logits2.zw, logits3.xy);
+    const vec4 m = max(tapsA, tapsB);
+    const float maxLogit = max(max(max(m.x, m.y), max(m.z, m.w)), logits3.z);
+    tapsA = exp(tapsA - maxLogit);
+    tapsB = exp(tapsB - maxLogit);
+    const float tapC = exp(logits3.z - maxLogit);
+    const vec4 s = tapsA + tapsB;
+    const float rcpSum = 1.0 / (((s.x + s.y) + (s.z + s.w)) + tapC);
+    const float taps[9] = float[9](tapsA.x, tapsA.y, tapsA.z, tapsA.w, tapsB.x, tapsB.y, tapsB.z, tapsB.w, tapC);
+
+    const ivec2 t = getColorPixel(p[j]);
+    const ivec3 tx = clamp(t.x + ivec3(-1, 0, 1), ivec3(0), ivec3(colorMax.x));
+    const ivec3 ty = clamp(t.y + ivec3(-1, 0, 1), ivec3(0), ivec3(colorMax.y));
+    const ivec3 cx = tx - cacheRect.x, cy = (ty - cacheRect.y) * cacheRect.z;
+    vec4 v = vec4(0.0);
+    [[unroll]] for (int kh = 0; kh < 3; ++kh)
+    {
+      [[unroll]] for (int kw = 0; kw < 3; ++kw)
+      {
+        const vec4 c = loadCache(cy[kh] + cx[kw]);
+        v = fma(c, vec4(taps[kh * 3 + kw]), v);
+      }
+    }
+    v *= rcpSum;
+
+    // Blend with the warped previous output
+    const float histWeight = sigmoid(logits3.w) * histGate[j] * P.accumScale;
+    const uvec4 w = (p[j].x & 1) != 0 ? prevWords >> 16 : prevWords & 0xffffu;
+    const vec4 prev = unpackHalf4(uvec2(w.x | (w.y << 16), w.z | (w.w << 16)));
+    result[j] = fma(vec4(histWeight), prev - v, v);
+  }
+  return result;
+}
+
+float poolSum(vec2 a, vec2 b) { return ((a.x + a.y) + b.x) + b.y; }
+
+// Defines a function which pools the block of level L - 1 into level L
+#define DEFINE_POOL(L, SRC, STORE) \
+void pool##L(int id, ivec2 group) \
+{ \
+  const int rows = BH >> L, words = BW >> L; \
+  if (id >= rows * words) \
+    return; \
+  const int r = id / words, x = id % words; \
+  const ivec2 size = getSize(P.tileSize) * 32 >> L; \
+  const int pitch = (size.x + 31) & ~31; \
+  [[unroll]] for (int c = 0; c < C; ++c) \
+  { \
+    const int i = ((2 * r) * (2 * words) + 2 * x) * C + c; \
+    const int j = i + 2 * words * C; \
+    const vec2 sum = vec2(poolSum(unpackHalf(SRC[i]),     unpackHalf(SRC[j])), \
+                          poolSum(unpackHalf(SRC[i + C]), unpackHalf(SRC[j + C]))); \
+    const uint v = packHalf(sum * 0.25); \
+    STORE; \
+    P.pyramid[L].d[(c * size.y + group.y * rows + r) * (pitch >> 1) + group.x * words + x] = v; \
+  } \
+}
+
+DEFINE_POOL(1, local0, local1[(r * words + x) * C + c] = v)
+DEFINE_POOL(2, local1, local2[(r * words + x) * C + c] = v)
+DEFINE_POOL(3, local2, local3[(r * words + x) * C + c] = v)
+DEFINE_POOL(4, local3, )
+
+void main()
+{
+  const int id = int(gl_LocalInvocationIndex);
+  const ivec2 group = ivec2(gl_WorkGroupID.xy);
+  const ivec2 size = getSize(P.tileSize) * 32;
+
+  ivec4 cacheRect = ivec4(0);
+  if (TEMPORAL)
+  {
+    cacheRect = getCacheRect(group * ivec2(2 * BW, BH));
+    fillCache(id, cacheRect);
+    barrier();
+  }
+
+  // Level 0: 2 words per invocation
+  for (int i = id; i < BH * BW; i += 128)
+  {
+    const int r = i / BW, x = i % BW;
+    const ivec2 p = ivec2((group.x * BW + x) * 2, group.y * BH + r);
+    vec4 v0, v1;
+    if (TEMPORAL)
+    {
+      const vec4 v[2] = computePixels(p, cacheRect);
+      v0 = v[0];
+      v1 = v[1];
+    }
+    else
+    {
+      v0 = loadColor(min(p, getSize(P.imageSize)));
+      v1 = loadColor(min(p + ivec2(1, 0), getSize(P.imageSize)));
+    }
+    [[unroll]] for (int c = 0; c < C; ++c)
+    {
+      const uint v = packHalf(vec2(v0[c], v1[c]));
+      local0[i * C + c] = v;
+      P.pyramid[0].d[((c * size.y + p.y) * size.x + p.x) >> 1] = v;
+    }
+  }
+  barrier();
+  pool1(id, group);
+  barrier();
+  pool2(id, group);
+  barrier();
+  pool3(id, group);
+  barrier();
+  pool4(id, group);
+}

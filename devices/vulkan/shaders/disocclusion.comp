@@ -1,0 +1,138 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Disocclusion mask, dilated motion and depth slope at the input resolution (see core/disocclusion.h)
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in; // one pixel per invocation
+
+layout(constant_id = 0) const bool HW_DEPTH = false;
+
+layout(push_constant, std430) uniform Params
+{
+  Image motionBack;             // motion and depth delta (3 channels)
+  Image depth;                  // linear or hardware depth (1 channel)
+  Floats dilatedDepthRead;      // previous dilated depth
+  Words dilatedMotionDisoccSlope; // 4 x FP16 per pixel: mx, my, disocclusion, slope
+  Floats dilatedDepthWrite;     // current dilated depth
+  vec2 deltaJitter;             // previous - current jitter
+  vec2 motionScale;             // 0 on frame 0
+  float disoccThreshold;        // 0 on frame 0
+  float depthM22, depthM32;     // hardware depth of the current frame
+  int H, W;                     // input resolution
+  int pitch;                    // of the tensors, in pixels
+} P;
+
+#if defined(TEXTURE)
+  layout(set = 0, binding = 0) uniform texture2D motionTex;
+  layout(set = 0, binding = 1) uniform texture2D depthTex;
+#endif
+
+// Returns the linear depth, with non-positive, NaN, and infinite values replaced by FLT_MAX (sky)
+float loadDepth(int h, int w)
+{
+  float v = LOAD_IMAGE(P.depth, depthTex, h, w).x;
+  if (isNaN(v))
+    return FLT_MAX;
+  if (HW_DEPTH)
+  {
+    const float d = clamp(v, 0.0, 1.0) - P.depthM22;
+    if (d == 0.0)
+      return FLT_MAX; // infinite far plane
+    v = P.depthM32 / d;
+  }
+  return (v > 0.0 && v < FLT_MAX) ? v : FLT_MAX;
+}
+
+// Returns the scaled 2D motion, where NaN products mean no motion, and the depth delta
+vec3 loadMotion(int h, int w)
+{
+  const vec3 v = LOAD_IMAGE(P.motionBack, motionTex, h, w).xyz;
+  return vec3(clamp(nanToZero(v.xy * P.motionScale), -HLF_MAX, HLF_MAX),
+              clamp(nanToZero(v.z), -FLT_MAX, FLT_MAX));
+}
+
+// Scaled motion, depth delta and depth of the pixels of the workgroup and 1 pixel around it, clamped to the image
+const int CACHE_W = 10;
+shared vec4 cache[CACHE_W * CACHE_W];
+
+void main()
+{
+  for (int i = int(gl_LocalInvocationIndex); i < CACHE_W * CACHE_W; i += 64)
+  {
+    const int hc = clampIndex(int(gl_WorkGroupID.y) * 8 + i / CACHE_W - 1, P.H);
+    const int wc = clampIndex(int(gl_WorkGroupID.x) * 8 + i % CACHE_W - 1, P.W);
+    cache[i] = vec4(loadMotion(hc, wc), loadDepth(hc, wc));
+  }
+  barrier();
+
+  const int h = int(gl_GlobalInvocationID.y);
+  const int w = int(gl_GlobalInvocationID.x);
+  if (h >= P.H || w >= P.W)
+    return;
+
+  // 1. Dilation over the 3x3 neighborhood: the center first, then the others in row-major order,
+  //    keeping the earliest on ties
+  const int center = int(gl_LocalInvocationID.y + 1u) * CACHE_W + int(gl_LocalInvocationID.x + 1u);
+  const vec3 motion0 = cache[center].xyz;
+  const float rawDepth = cache[center].w;
+  float dilatedDepth = rawDepth;
+  float dilatedDepthCur = rawDepth + motion0.z;
+  vec2 m = motion0.xy;
+
+  [[unroll]] for (int k = 0; k < 9; ++k)
+  {
+    if (k == 4)
+      continue;
+    const vec4 v = cache[center + (k / 3 - 1) * CACHE_W + k % 3 - 1];
+    const float d = v.w;
+    const vec3 mk = v.xyz;
+    if (d < dilatedDepth)
+    {
+      dilatedDepth = d;
+      m = mk.xy;
+    }
+    const float dCur = d + mk.z;
+    if (dCur < dilatedDepthCur)
+      dilatedDepthCur = dCur;
+  }
+  dilatedDepthCur = min(dilatedDepthCur, FLT_MAX);
+
+  // 2. Depth slope
+  // The reciprocal of a depth above 2^126, like that of the sky, is a denormal, which devices may flush to
+  // zero (Vulkan specifies the precision of the division only up to there), so large depths are scaled down
+  const float depthScale = rawDepth > 1.0 ? 1.0 / 4294967296.0 : 1.0;
+  const float depthSlope = (rawDepth * depthScale - dilatedDepth * depthScale) / max(rawDepth * depthScale, FLT_MIN);
+
+  // 3. Warp of the previous dilated depth
+  const vec2 pos = vec2(w, h) + (m + P.deltaJitter);
+  const vec2 posFloor = floor(pos);
+  const vec2 f = pos - posFloor;
+  const ivec2 p0 = ivec2(posFloor);
+
+  float disocc = 0.0;
+  [[unroll]] for (int i = 0; i < 4; ++i)
+  {
+    const ivec2 o = ivec2(i & 1, i >> 1);
+    const ivec2 t = p0 + o;
+    if (t.x >= 0 && t.x < P.W && t.y >= 0 && t.y < P.H)
+    {
+      const float prev = P.dilatedDepthRead.d[t.y * P.pitch + t.x];
+      // Relative difference below the threshold, without dividing by a huge depth (see above). Always false
+      // with a threshold of 0.
+      if (abs(dilatedDepthCur - prev) < P.disoccThreshold * max(prev, 1e-7))
+        disocc += (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+    }
+  }
+  disocc = max(disocc, 0.0);
+
+  const uvec2 v = packHalf4(vec4(m, disocc, depthSlope));
+  const int i = h * P.pitch + w;
+  P.dilatedMotionDisoccSlope.d[2 * i]     = v.x;
+  P.dilatedMotionDisoccSlope.d[2 * i + 1] = v.y;
+  P.dilatedDepthWrite.d[i] = dilatedDepth;
+}

@@ -1,0 +1,555 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Block of the U-Net: quantized convolutions fused into one kernel (see core/conv_block.h), for devices without
+// cooperative matrices (see conv_block_coopmat.comp).
+//
+// An invocation computes a window of WW x WH pixels (8 or 16) of 4 or 8 output channels in registers. For the
+// spatial convolution it holds the window with its halo, 4 input channels at a time, so that each activation is
+// loaded once for up to 9 taps x 4 output channels, and each weight once for all pixels of the window.
+//
+// Shared memory is in vectors of 2x2 pixels (quads) x 4 channels: [quad][channel / 4]. The quads of the
+// source begin at the halo, i.e. at pixel (-1, -1), therefore the halo of a window consists of whole quads.
+//
+// The activations are UInt8, but stored as value - 128 in Int8, i.e. with the sign bit flipped (see
+// conv_block_coopmat.comp).
+//
+// Weights, padded to 32 channels: [input channel / 4][kernel position][output channel][4 input channels]. The
+// invocations of a subgroup differ in the output channel first, so they load a contiguous range.
+//
+// Variants, whose results are identical:
+//   DOT:  integer dot product instructions (VK_KHR_shader_integer_dot_product)
+//   none: FP32 fused multiply-add, faster than 32-bit integer multiplication. All values are integers with a
+//         magnitude of at most 2^24, so it is exact: a product is in [-16256, 16384], hence up to 1024 of them can
+//         be summed. Longer sums (3x3 with more than 96 input channels) are split.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+#if defined(DOT)
+  #extension GL_EXT_spirv_intrinsics : require
+  // OpSDot with packed 4x8-bit operands
+  spirv_instruction(extensions = ["SPV_KHR_integer_dot_product"], capabilities = [6019, 6018], id = 4450)
+  int packedSDot(uint a, uint b, spirv_literal int format);
+#endif
+
+layout(local_size_x_id = 0) in;
+
+layout(constant_id = 1)  const int  IC = 128;   // channels of the source, padded to 32
+layout(constant_id = 2)  const int  OC = 96;    // channels of the spatial convolution, padded to 32
+layout(constant_id = 3)  const int  EC = 192;   // channels of the expansion, padded to 32; 0 if none
+layout(constant_id = 4)  const int  FC = 0;     // raw channels of the feature convolution; 0 if none
+layout(constant_id = 5)  const bool UP = false; // add the upsampled source
+layout(constant_id = 6)  const bool PROJ = true;
+layout(constant_id = 7)  const bool POOL = true;
+layout(constant_id = 8)  const int  FEAT_SPLIT = 0;   // features of group A; 0 if not split
+layout(constant_id = 9)  const int  FEAT_WORDS_A = 4; // words per pixel of the features
+layout(constant_id = 10) const int  FEAT_WORDS_B = 4;
+layout(constant_id = 11) const int  TW = 8;     // tile, a multiple of the window
+layout(constant_id = 12) const int  TH = 4;
+layout(constant_id = 13) const int  WW = 2;     // window: 2 or 4
+layout(constant_id = 14) const int  WH = 4;     // 2 or 4
+
+layout(push_constant, std430) uniform Params
+{
+  Words4 src;
+  Words4 upSrc;
+  Words dst;
+  Words featA, featB;
+  Words4 spatWeight, expdWeight, projWeight, featWeight;
+  Words4 consts; // scales, biases and corrections of the convolutions, in vectors of 4 channels
+  int H, W;      // size of the source
+  float resScale;
+} P;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer OutWords4 { uvec4 d[]; };
+
+const bool EXPD = EC > 0;
+const bool FEAT = FC > 0;
+
+const int WG = int(gl_WorkGroupSize.x);
+const int PIXELS = TH * TW;
+const int QUADS  = PIXELS / 4;
+const int IQW = TW / 2 + 1;             // source tile with the halo, in quads
+const int IQH = TH / 2 + 1;
+const int FC32 = (FC + 31) & ~31;       // padded
+const int LAST_FEAT_SRC = EXPD && !PROJ ? 1 : 0; // whether the features read the expansion
+const int FEAT_IC = LAST_FEAT_SRC == 1 ? EC : OC;
+
+// Position of the constants of each convolution
+const int SPAT_CONSTS = 0;
+const int EXPD_CONSTS = SPAT_CONSTS + OC / 4;
+const int PROJ_CONSTS = EXPD_CONSTS + EC / 4;
+const int FEAT_CONSTS = PROJ_CONSTS + (PROJ ? OC / 4 : 0);
+
+// localA: the source, later the expansion or the raw features of the projection
+// localB: the output of the spatial convolution, later of the projection or the raw features
+const int IN_SIZE   = IQW * IQH * (IC / 4);
+const int EXPD_VECS = QUADS * (EC / 4);
+const int FEAT_VECS = QUADS * (FC32 / 4);
+const int B_VECS    = QUADS * (OC / 4);
+const int MAX_IN_EXPD = IN_SIZE > EXPD_VECS ? IN_SIZE : EXPD_VECS;
+const int A_SIZE = MAX_IN_EXPD > FEAT_VECS ? MAX_IN_EXPD : FEAT_VECS;
+const int B_SIZE = B_VECS > FEAT_VECS ? B_VECS : FEAT_VECS;
+shared uvec4 localA[A_SIZE];
+shared uvec4 localB[B_SIZE];
+
+const uint SIGN = 0x80808080u;
+
+uint getCStride(int h, int w) // of a source, in vectors of 4 words
+{
+  return (uint(h) * uint(w) * 2u + 3u) & ~3u;
+}
+
+// Returns the sum of two sources, saturated to UInt8
+uvec4 addSat(uvec4 a, uvec4 b)
+{
+  a ^= SIGN;
+  b ^= SIGN;
+  uvec4 lo = (a & 0x00ff00ffu) + (b & 0x00ff00ffu);
+  uvec4 hi = ((a >> 8) & 0x00ff00ffu) + ((b >> 8) & 0x00ff00ffu);
+  lo = (lo | (((lo >> 8) & 0x00010001u) * 0xffu)) & 0x00ff00ffu;
+  hi = (hi | (((hi >> 8) & 0x00010001u) * 0xffu)) & 0x00ff00ffu;
+  return (lo | (hi << 8)) ^ SIGN;
+}
+
+// Loads the source of the tile with its halo: 16 channels of a quad at a time
+void loadSource(int id, ivec2 tileBegin)
+{
+  const int count = IQW * IQH * (IC / 16);
+  const uint srcCStride = getCStride(P.H, P.W);
+  const uint upCStride  = getCStride(P.H >> 1, P.W >> 1);
+  for (int i = id; i < count; i += WG)
+  {
+    const int c = i % (IC / 16);
+    const int quad = i / (IC / 16);
+    const ivec2 quadBegin = tileBegin + ivec2(quad % IQW, quad / IQW) * 2 - 1;
+    uvec4 v[4];
+    [[unroll]] for (int s = 0; s < 4; ++s)
+    {
+      const ivec2 p = quadBegin + ivec2(s & 1, s >> 1);
+      v[s] = uvec4(SIGN);
+      if (p.x >= 0 && p.x < P.W && p.y >= 0 && p.y < P.H)
+      {
+        v[s] = P.src.d[uint(c >> 1) * srcCStride + uint((p.y * P.W + p.x) * 2 + (c & 1))];
+        if (UP)
+          v[s] = addSat(v[s], P.upSrc.d[uint(c >> 1) * upCStride +
+                                        uint(((p.y >> 1) * (P.W >> 1) + (p.x >> 1)) * 2 + (c & 1))]);
+      }
+    }
+    [[unroll]] for (int k = 0; k < 4; ++k)
+      localA[quad * (IC / 4) + c * 4 + k] = uvec4(v[0][k], v[1][k], v[2][k], v[3][k]);
+  }
+}
+
+// Scales, biases and corrections of 4 output channels
+struct Consts
+{
+  vec4 scale;
+  vec4 bias;
+  ivec4 corr;
+};
+
+Consts loadConsts(int i)
+{
+  Consts c;
+  c.scale = uintBitsToFloat(P.consts.d[i * 3]);
+  c.bias  = uintBitsToFloat(P.consts.d[i * 3 + 1]);
+  c.corr  = ivec4(P.consts.d[i * 3 + 2]);
+  return c;
+}
+
+// Returns the accumulators of 4 output channels scaled and with the bias added
+precise vec4 requantize(ivec4 acc, Consts c)
+{
+  precise const vec4 scaled = vec4(acc + c.corr) * c.scale;
+  precise const vec4 result = scaled + c.bias;
+  return result;
+}
+
+// Returns the ReLU of 4 output channels, rounded to nearest even and saturated
+uint packAct(vec4 v)
+{
+  const uvec4 q = uvec4(roundEven(clamp(v, 0.0, 255.0)));
+  return (q.x | (q.y << 8) | (q.z << 16) | (q.w << 24)) ^ SIGN;
+}
+
+uint packFeat(vec4 v)
+{
+  return floatToE3M4(v.x) | (floatToE3M4(v.y) << 8) | (floatToE3M4(v.z) << 16) | (floatToE3M4(v.w) << 24);
+}
+
+vec4 unpackAct(uint v)
+{
+  v ^= SIGN;
+  return vec4(v & 0xffu, (v >> 8) & 0xffu, (v >> 16) & 0xffu, v >> 24);
+}
+
+const int CONV_SPAT = 0, CONV_EXPD = 1, CONV_PROJ = 2, CONV_FEAT = 3;
+
+int getConstsBegin(int conv)
+{
+  return conv == CONV_SPAT ? SPAT_CONSTS : (conv == CONV_EXPD ? EXPD_CONSTS :
+                                            (conv == CONV_PROJ ? PROJ_CONSTS : FEAT_CONSTS));
+}
+
+// Stores 4 channels (from 4 * oc4) of a quad of the output of a convolution
+void storeQuad(int conv, int quad, int oc4, Consts c, ivec4 acc0, ivec4 acc1, ivec4 acc2, ivec4 acc3)
+{
+  const vec4 v0 = requantize(acc0, c);
+  const vec4 v1 = requantize(acc1, c);
+  const vec4 v2 = requantize(acc2, c);
+  const vec4 v3 = requantize(acc3, c);
+  if (conv == CONV_SPAT)
+    localB[quad * (OC / 4) + oc4] = uvec4(packAct(v0), packAct(v1), packAct(v2), packAct(v3));
+  else if (conv == CONV_EXPD)
+    localA[quad * (EC / 4) + oc4] = uvec4(packAct(v0), packAct(v1), packAct(v2), packAct(v3));
+  else if (conv == CONV_PROJ)
+  {
+    // Add the output of the spatial convolution, which it replaces
+    const int i = quad * (OC / 4) + oc4;
+    const uvec4 r = localB[i];
+    precise const vec4 r0 = unpackAct(r.x) * P.resScale;
+    precise const vec4 r1 = unpackAct(r.y) * P.resScale;
+    precise const vec4 r2 = unpackAct(r.z) * P.resScale;
+    precise const vec4 r3 = unpackAct(r.w) * P.resScale;
+    precise const vec4 s0 = v0 + r0;
+    precise const vec4 s1 = v1 + r1;
+    precise const vec4 s2 = v2 + r2;
+    precise const vec4 s3 = v3 + r3;
+    localB[i] = uvec4(packAct(s0), packAct(s1), packAct(s2), packAct(s3));
+  }
+  else
+  {
+    const uvec4 v = uvec4(packFeat(v0), packFeat(v1), packFeat(v2), packFeat(v3));
+    if (LAST_FEAT_SRC == 1)
+      localB[quad * (FC32 / 4) + oc4] = v;
+    else
+      localA[quad * (FC32 / 4) + oc4] = v;
+  }
+}
+
+// --------------------------------------------------------------------------------------------------
+// Convolutions
+// --------------------------------------------------------------------------------------------------
+
+const int WP = WW * WH;           // pixels of a window
+const int WQ = WP / 4;            // quads of a window
+const int WINDOWS = PIXELS / WP;  // of the tile
+const int HW = WW + 2;            // window with the halo
+const int HH = WH + 2;
+
+// Vectors of 4 output channels that an invocation computes at a time: 2 if that keeps all of them busy
+#define NUM_OUT(OUTC) (((OUTC) % 8 == 0 && ((OUTC) / 8 * WINDOWS) % WG == 0) ? 2 : 1)
+
+// Index in the tile of a quad of a window
+int getQuad(int win, int q)
+{
+  const int winsX = TW / WW;
+  return ((win / winsX) * (WH / 2) + q / (WW / 2)) * (TW / 2) + (win % winsX) * (WW / 2) + q % (WW / 2);
+}
+
+#if defined(DOT)
+
+  #define Act    uint  // 4 input channels of a pixel
+  #define Accum  ivec4 // 4 output channels of a pixel
+  #define Weight uvec4 // 4 output x 4 input channels
+  #define LOAD_ACT(v) (v)
+  #define LOAD_WEIGHT(v) (v)
+
+  // Adds the products of 4 input channels to the accumulators of 4 output channels
+  #define MUL_ADD(ACC, ACT, WT) \
+    ACC += ivec4(packedSDot(ACT, (WT).x, 0), packedSDot(ACT, (WT).y, 0), \
+                 packedSDot(ACT, (WT).z, 0), packedSDot(ACT, (WT).w, 0))
+
+  const bool SPLIT_SUMS = false;
+
+#else
+
+  #define Act    vec4
+  #define Accum  vec4
+  #define Weight mat4 // [input channel][output channel]
+
+  vec4 LOAD_ACT(uint v)
+  {
+    const int s = int(v);
+    return vec4((ivec4(s) << ivec4(24, 16, 8, 0)) >> 24);
+  }
+
+  mat4 LOAD_WEIGHT(uvec4 v)
+  {
+    const ivec4 s = ivec4(v);
+    return mat4(vec4((s << 24) >> 24), vec4((s << 16) >> 24), vec4((s << 8) >> 24), vec4(s >> 24));
+  }
+
+  // Explicit, because compile_shaders.py prevents the contraction of a multiplication and an addition
+  #define MUL_ADD(ACC, ACT, WT) \
+    ACC = fma(vec4((ACT).w), (WT)[3], fma(vec4((ACT).z), (WT)[2], \
+          fma(vec4((ACT).y), (WT)[1], fma(vec4((ACT).x), (WT)[0], ACC))))
+
+  const bool SPLIT_SUMS = IC * 9 > 1024;
+
+#endif
+
+void convSpat()
+{
+  const int NO = NUM_OUT(OC);
+  const int outs = OC / (4 * NO);
+  const int count = outs * WINDOWS;
+  [[dont_unroll]] for (int i = int(gl_LocalInvocationIndex); i < count; i += WG)
+  {
+    const int o = (i % outs) * NO, win = i / outs;
+    const int winsX = TW / WW;
+    const int inQuad = (win / winsX) * (WH / 2) * IQW + (win % winsX) * (WW / 2); // first one of the window
+
+    Accum acc[WP * NO];
+    ivec4 sum[SPLIT_SUMS ? WP * NO : 1];
+    [[unroll]] for (int p = 0; p < WP * NO; ++p)
+      acc[p] = Accum(0);
+    if (SPLIT_SUMS)
+      [[unroll]] for (int p = 0; p < WP * NO; ++p)
+        sum[SPLIT_SUMS ? p : 0] = ivec4(0);
+
+    [[dont_unroll]] for (int ib = 0; ib < IC / 32; ++ib)
+    {
+      [[dont_unroll]] for (int j = 0; j < 8; ++j)
+      {
+        const int ic4 = ib * 8 + j;
+        Act a[HW * HH];
+        [[unroll]] for (int q = 0; q < HW * HH / 4; ++q)
+        {
+          const int qx = q % (HW / 2), qy = q / (HW / 2);
+          const uvec4 v = localA[(inQuad + qy * IQW + qx) * (IC / 4) + ic4];
+          [[unroll]] for (int s = 0; s < 4; ++s)
+            a[(qy * 2 + (s >> 1)) * HW + qx * 2 + (s & 1)] = LOAD_ACT(v[s]);
+        }
+        [[unroll]] for (int k = 0; k < 9; ++k)
+        {
+          [[unroll]] for (int n = 0; n < NO; ++n)
+          {
+            const Weight w = LOAD_WEIGHT(P.spatWeight.d[(ic4 * 9 + k) * (OC / 4) + o + n]);
+            [[unroll]] for (int p = 0; p < WP; ++p)
+            {
+              // Position in the window with the halo
+              const int x = p / 4 % (WW / 2) * 2 + (p & 1) + k % 3;
+              const int y = p / 4 / (WW / 2) * 2 + ((p >> 1) & 1) + k / 3;
+              MUL_ADD(acc[p * NO + n], a[y * HW + x], w);
+            }
+          }
+        }
+      }
+      if (SPLIT_SUMS && ib % 3 == 2) // 864 products
+      {
+        [[unroll]] for (int p = 0; p < WP * NO; ++p)
+        {
+          sum[SPLIT_SUMS ? p : 0] += ivec4(acc[p]);
+          acc[p] = Accum(0);
+        }
+      }
+    }
+
+    [[unroll]] for (int n = 0; n < NO; ++n)
+    {
+      const Consts c = loadConsts(SPAT_CONSTS + o + n);
+      [[unroll]] for (int q = 0; q < WQ; ++q)
+      {
+        ivec4 r[4];
+        [[unroll]] for (int s = 0; s < 4; ++s)
+        {
+          const int p = (q * 4 + s) * NO + n;
+          r[s] = ivec4(acc[p]);
+          if (SPLIT_SUMS)
+            r[s] += sum[SPLIT_SUMS ? p : 0];
+        }
+        storeQuad(CONV_SPAT, getQuad(win, q), o + n, c, r[0], r[1], r[2], r[3]);
+      }
+    }
+  }
+}
+
+// Pointwise convolution. OUTC_PADDED is the number of output channels of the weights.
+#define DEFINE_POINTWISE(NAME, CONV, INC, OUTC, OUTC_PADDED, WEIGHT, SRC) \
+void NAME() \
+{ \
+  const int NO = NUM_OUT(OUTC); \
+  const int outs = (OUTC) / (4 * NO); \
+  const int count = outs * WINDOWS; \
+  [[dont_unroll]] for (int i = int(gl_LocalInvocationIndex); i < count; i += WG) \
+  { \
+    const int o = (i % outs) * NO, win = i / outs; \
+    Accum acc[WP * NO]; \
+    [[unroll]] for (int p = 0; p < WP * NO; ++p) \
+      acc[p] = Accum(0); \
+    [[dont_unroll]] for (int ib = 0; ib < (INC) / 16; ++ib) \
+    { \
+      [[unroll]] for (int j = 0; j < 4; ++j) \
+      { \
+        const int ic4 = ib * 4 + j; \
+        Weight w[NO]; \
+        [[unroll]] for (int n = 0; n < NO; ++n) \
+          w[n] = LOAD_WEIGHT(WEIGHT.d[ic4 * ((OUTC_PADDED) / 4) + o + n]); \
+        [[unroll]] for (int q = 0; q < WQ; ++q) \
+        { \
+          const uvec4 v = SRC[getQuad(win, q) * ((INC) / 4) + ic4]; \
+          [[unroll]] for (int s = 0; s < 4; ++s) \
+          { \
+            const Act a = LOAD_ACT(v[s]); \
+            [[unroll]] for (int n = 0; n < NO; ++n) \
+              MUL_ADD(acc[(q * 4 + s) * NO + n], a, w[n]); \
+          } \
+        } \
+      } \
+    } \
+    [[unroll]] for (int n = 0; n < NO; ++n) \
+    { \
+      const Consts c = loadConsts(getConstsBegin(CONV) + o + n); \
+      [[unroll]] for (int q = 0; q < WQ; ++q) \
+        storeQuad(CONV, getQuad(win, q), o + n, c, \
+                  ivec4(acc[(q * 4 + 0) * NO + n]), ivec4(acc[(q * 4 + 1) * NO + n]), \
+                  ivec4(acc[(q * 4 + 2) * NO + n]), ivec4(acc[(q * 4 + 3) * NO + n])); \
+    } \
+  } \
+}
+
+DEFINE_POINTWISE(convExpd,  CONV_EXPD, OC, EC, EC,   P.expdWeight, localB)
+DEFINE_POINTWISE(convProj,  CONV_PROJ, EC, OC, OC,   P.projWeight, localA)
+DEFINE_POINTWISE(convFeatB, CONV_FEAT, OC, FC, FC32, P.featWeight, localB)
+DEFINE_POINTWISE(convFeatA, CONV_FEAT, EC, FC, FC32, P.featWeight, localA)
+
+// --------------------------------------------------------------------------------------------------
+// Outputs
+// --------------------------------------------------------------------------------------------------
+
+// Returns the maximum of the 4 pixels of a quad, for 4 channels
+uint maxQuad(uvec4 v)
+{
+  v ^= SIGN;
+  uvec4 m;
+  [[unroll]] for (int c = 0; c < 4; ++c)
+  {
+    const uvec4 b = (v >> (c * 8)) & 0xffu;
+    m[c] = max(max(b.x, b.y), max(b.z, b.w));
+  }
+  return (m.x | (m.y << 8) | (m.z << 16) | (m.w << 24)) ^ SIGN;
+}
+
+// Stores the output of the block, 2x2 max pooled with POOL: 16 channels of a quad at a time
+void storeDst(int id, ivec2 tileBegin)
+{
+  const int S = POOL ? 2 : 1;
+  const int dstH = P.H / S, dstW = P.W / S;
+  const uint CStride = getCStride(dstH, dstW);
+  const int count = QUADS * (OC / 16);
+  OutWords4 dst = OutWords4(P.dst);
+  for (int i = id; i < count; i += WG)
+  {
+    const int c = i % (OC / 16);
+    const int quad = i / (OC / 16);
+    const ivec2 t = ivec2(quad % (TW / 2), quad / (TW / 2)); // in quads
+    const uvec4 v0 = localB[quad * (OC / 4) + c * 4];
+    const uvec4 v1 = localB[quad * (OC / 4) + c * 4 + 1];
+    const uvec4 v2 = localB[quad * (OC / 4) + c * 4 + 2];
+    const uvec4 v3 = localB[quad * (OC / 4) + c * 4 + 3];
+    const uint cBegin = uint(c >> 1) * CStride + uint(c & 1);
+    if (POOL)
+    {
+      const ivec2 p = tileBegin / 2 + t;
+      if (p.x < dstW && p.y < dstH)
+        dst.d[cBegin + uint((p.y * dstW + p.x) * 2)] = uvec4(maxQuad(v0), maxQuad(v1), maxQuad(v2), maxQuad(v3));
+    }
+    else
+    {
+      [[unroll]] for (int s = 0; s < 4; ++s)
+      {
+        const ivec2 p = tileBegin + t * 2 + ivec2(s & 1, s >> 1);
+        if (p.x < dstW && p.y < dstH)
+          dst.d[cBegin + uint((p.y * dstW + p.x) * 2)] = uvec4(v0[s], v1[s], v2[s], v3[s]);
+      }
+    }
+  }
+}
+
+// Returns the raw features 4f .. 4f + 3 of a pixel, which are feature f of its 2x2 shuffled pixels
+uint loadRawFeat(int px, int f)
+{
+  if (f >= FC / 4)
+    return 0u;
+  const int x = px % TW, y = px / TW;
+  const int i = ((y >> 1) * (TW / 2) + (x >> 1)) * (FC32 / 4) + f;
+  const int s = (y & 1) * 2 + (x & 1);
+  return LAST_FEAT_SRC == 1 ? localB[i][s] : localA[i][s];
+}
+
+// Stores the features pixel shuffled by 2x
+void storeFeat(int id, ivec2 tileBegin)
+{
+  const int wordsB = FEAT_SPLIT > 0 ? FEAT_WORDS_B : 0;
+  const int words = FEAT_WORDS_A + wordsB;
+  for (int i = id; i < PIXELS * words; i += WG)
+  {
+    const int k = i % words;
+    const int px = i / words;
+    const ivec2 p = tileBegin + ivec2(px % TW, px / TW);
+    if (p.x >= P.W || p.y >= P.H)
+      continue;
+
+    const bool isB = k >= FEAT_WORDS_A;
+    const int word = isB ? k - FEAT_WORDS_A : k;
+    uvec4 raw;
+    [[unroll]] for (int j = 0; j < 4; ++j)
+    {
+      const int f = word * 4 + j;
+      if (isB)
+        raw[j] = loadRawFeat(px, FEAT_SPLIT + f);
+      else
+        raw[j] = (FEAT_SPLIT == 0 || f < FEAT_SPLIT) ? loadRawFeat(px, f) : 0u;
+    }
+
+    [[unroll]] for (int s = 0; s < 4; ++s)
+    {
+      const uvec4 b = (raw >> (s * 8)) & 0xffu;
+      const uint v = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+      const int q = (p.y * 2 + (s >> 1)) * (P.W * 2) + p.x * 2 + (s & 1);
+      if (isB)
+        P.featB.d[q * FEAT_WORDS_B + word] = v;
+      else
+        P.featA.d[q * FEAT_WORDS_A + word] = v;
+    }
+  }
+}
+
+void main()
+{
+  const int id = int(gl_LocalInvocationIndex);
+  const ivec2 tileBegin = ivec2(gl_WorkGroupID.xy) * ivec2(TW, TH);
+
+  loadSource(id, tileBegin);
+  barrier();
+  convSpat();
+  barrier();
+  if (EXPD)
+  {
+    convExpd();
+    barrier();
+  }
+  if (PROJ)
+  {
+    convProj();
+    barrier();
+  }
+  if (!EXPD || PROJ)
+    storeDst(id, tileBegin);
+  if (FEAT)
+  {
+    // With an output, the features overwrite the source or the expansion, which are no longer needed
+    barrier();
+    if (LAST_FEAT_SRC == 1)
+      convFeatA();
+    else
+      convFeatB();
+    barrier();
+    storeFeat(id, tileBegin);
+  }
+}

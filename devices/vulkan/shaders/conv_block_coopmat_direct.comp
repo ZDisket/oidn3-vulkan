@@ -1,0 +1,389 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Block of the U-Net: quantized convolutions fused into one kernel (see core/conv_block.h), with cooperative matrices
+// whose elements are accessed directly. It needs the layout described in coopmat_direct.glsl, otherwise
+// conv_block_coopmat.comp is used, where more is explained. The results are identical.
+//
+// The limits of this kernel are the loads of the matrices and the number of its registers, which determines how many
+// subgroups a core runs at a time. Compared to conv_block_coopmat.comp:
+// - The accumulators are requantized in the registers, instead of through shared memory.
+// - Each invocation loads the elements of the weight matrices which it needs, one step before their use.
+// - The words of the channels 4c .. 4c + 3 and 16 + 4c .. 16 + 4c + 3 of a pixel are next to each other in shared
+//   memory, because the invocation c of 4 stores both, or in two subgroups one each. This is also a valid order of the
+//   input channels.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "coopmat_direct.glsl"
+
+layout(local_size_x_id = 0) in;
+
+layout(constant_id = 1)  const int  IC = 128;   // channels of the source, padded to 32
+layout(constant_id = 2)  const int  OC = 96;    // channels of the spatial convolution, padded to 32
+layout(constant_id = 3)  const int  EC = 192;   // channels of the expansion, padded to 32; 0 if none
+layout(constant_id = 4)  const int  FC = 0;     // raw channels of the feature convolution; 0 if none
+layout(constant_id = 5)  const bool UP = false; // add the upsampled source
+layout(constant_id = 6)  const bool PROJ = true;
+layout(constant_id = 7)  const bool POOL = true;
+layout(constant_id = 8)  const int  FEAT_SPLIT = 0;   // features of group A; 0 if not split
+layout(constant_id = 9)  const int  FEAT_WORDS_A = 4; // words per pixel of the features
+layout(constant_id = 10) const int  FEAT_WORDS_B = 4;
+layout(constant_id = 11) const int  TW = 16;    // tile
+layout(constant_id = 12) const int  TH = 4;
+layout(constant_id = 13) const int  NUM_SUBGROUPS = 4;
+layout(constant_id = 14) const bool FLOAT_SUMS = true; // the corrections contain the bits of 1.5 * 2^23
+
+layout(push_constant, std430) uniform Params
+{
+  Words4 src;
+  Words4 upSrc;
+  Words dst;
+  Words featA, featB;
+  Words spatWeight, expdWeight, projWeight, featWeight;    // see LOAD_WEIGHTS
+  Words4 consts; // scales, biases and corrections of the convolutions, in vectors of 4 channels
+  int H, W;      // size of the source
+  float resScale; // divided by 256
+} P;
+
+const bool EXPD = EC > 0;
+const bool FEAT = FC > 0;
+
+const int PIXELS = TH * TW;
+const int IW = TW + 2;                  // source tile with the halo
+const int IN_WORDS = (TH + 2) * IW * (IC / 4);
+const int FC32 = (FC + 31) & ~31;       // padded
+const int LAST_FEAT_SRC = EXPD && !PROJ ? 1 : 0; // whether the features read the expansion
+
+// Position of the constants of each convolution
+const int SPAT_CONSTS = 0;
+const int EXPD_CONSTS = SPAT_CONSTS + OC / 4;
+const int PROJ_CONSTS = EXPD_CONSTS + EC / 4;
+const int FEAT_CONSTS = PROJ_CONSTS + (PROJ ? OC / 4 : 0);
+
+// localA: the source, later the expansion or the raw features of the projection
+// localB: the output of the spatial convolution, later of the projection or the raw features
+const int EXPD_WORDS = PIXELS * (EC / 4);
+const int FEAT_WORDS = PIXELS * (FC32 / 4);
+const int B_WORDS    = PIXELS * (OC / 4);
+const int MAX_IN_EXPD = IN_WORDS > EXPD_WORDS ? IN_WORDS : EXPD_WORDS;
+const int A_SIZE = MAX_IN_EXPD > FEAT_WORDS ? MAX_IN_EXPD : FEAT_WORDS;
+const int B_SIZE = B_WORDS > FEAT_WORDS ? B_WORDS : FEAT_WORDS;
+shared uvec2 localA[A_SIZE / 2];
+shared uvec2 localB[B_SIZE / 2];
+
+const uint SIGN = 0x80808080u;
+
+// Position in shared memory of the first of the 4 pairs of words of a pixel of a block of 32 channels
+uint pairIndex(uint x, uint y, uint block, uint w, uint C)
+{
+  return ((y * (C / 32u) + block) * w + x) * 4u;
+}
+
+uint getCStride(int h, int w) // of a source, in vectors of 4 words
+{
+  return (uint(h) * uint(w) * 2u + 3u) & ~3u;
+}
+
+// Returns the sum of two sources, saturated to UInt8
+uvec4 addSat(uvec4 a, uvec4 b)
+{
+  a ^= SIGN;
+  b ^= SIGN;
+  uvec4 lo = (a & 0x00ff00ffu) + (b & 0x00ff00ffu);
+  uvec4 hi = ((a >> 8) & 0x00ff00ffu) + ((b >> 8) & 0x00ff00ffu);
+  lo = (lo | (((lo >> 8) & 0x00010001u) * 0xffu)) & 0x00ff00ffu;
+  hi = (hi | (((hi >> 8) & 0x00010001u) * 0xffu)) & 0x00ff00ffu;
+  return (lo | (hi << 8)) ^ SIGN;
+}
+
+// Loads the source of the tile with its halo
+void loadSource(int id, ivec2 tileBegin)
+{
+  const int count = (TH + 2) * IW * (IC / 32);
+  const uint srcCStride = getCStride(P.H, P.W);
+  const uint upCStride  = getCStride(P.H >> 1, P.W >> 1);
+  for (uint i = uint(id); i < uint(count); i += gl_WorkGroupSize.x)
+  {
+    const uint block = i % uint(IC / 32);
+    const uint px = i / uint(IC / 32);
+    const uint x = px % uint(IW), y = px / uint(IW);
+    const uint begin = pairIndex(x, y, block, IW, IC);
+    const ivec2 p = tileBegin + ivec2(x, y) - 1;
+    uvec4 v0 = uvec4(SIGN), v1 = uvec4(SIGN);
+    if (p.x >= 0 && p.x < P.W && p.y >= 0 && p.y < P.H)
+    {
+      const uint s = block * srcCStride + uint(p.y * P.W + p.x) * 2u;
+      v0 = P.src.d[s];
+      v1 = P.src.d[s + 1u];
+      if (UP)
+      {
+        const uint u = block * upCStride + uint((p.y >> 1) * (P.W >> 1) + (p.x >> 1)) * 2u;
+        v0 = addSat(v0, P.upSrc.d[u]);
+        v1 = addSat(v1, P.upSrc.d[u + 1u]);
+      }
+    }
+    [[unroll]] for (int k = 0; k < 4; ++k)
+      localA[begin + k] = uvec2(v0[k], v1[k]);
+  }
+}
+
+const int CONV_SPAT = 0, CONV_EXPD = 1, CONV_PROJ = 2, CONV_FEAT = 3;
+
+// Scales, biases and corrections of 4 output channels. The scales and biases of the activations are divided by 256.
+struct Consts
+{
+  vec4 scale;
+  vec4 bias;
+  ivec4 corr;
+};
+
+int getConstsIndex(int conv, int oc4)
+{
+  const int begin = conv == CONV_SPAT ? SPAT_CONSTS : (conv == CONV_EXPD ? EXPD_CONSTS :
+                                                       (conv == CONV_PROJ ? PROJ_CONSTS : FEAT_CONSTS));
+  return (begin + oc4) * 3;
+}
+
+ivec4 loadCorr(int conv, int oc4)
+{
+  return ivec4(P.consts.d[getConstsIndex(conv, oc4) + 2]);
+}
+
+Consts loadConsts(int conv, int oc4, bool withCorr)
+{
+  const int i = getConstsIndex(conv, oc4);
+  Consts c;
+  c.scale = uintBitsToFloat(P.consts.d[i]);
+  c.bias  = uintBitsToFloat(P.consts.d[i + 1]);
+  c.corr  = withCorr ? ivec4(P.consts.d[i + 2]) : ivec4(0);
+  return c;
+}
+
+// Returns the accumulators of 4 output channels scaled and with the bias added. The activations are divided by 256,
+// which is exact, so that a clamp to 0 .. 1 can replace one of the two comparisons for the saturation: this is free.
+precise vec4 requantize(ivec4 acc, Consts c)
+{
+  // A sum added to the bits of 1.5 * 2^23 is in the mantissa, which is faster than converting it. This is exact below
+  // 2^22, and the order remains right above. The host uses it only if this can not change the saturated outputs.
+  const ivec4 sum = acc + c.corr;
+  precise const vec4 value = FLOAT_SUMS ? intBitsToFloat(sum) - 12582912.0 : vec4(sum);
+  precise const vec4 scaled = value * c.scale;
+  precise const vec4 result = scaled + c.bias;
+  return result;
+}
+
+// Returns the ReLU of 4 output channels divided by 256, rounded to nearest even and saturated
+uint packAct(vec4 v)
+{
+  precise const vec4 r = min(clamp(v, 0.0, 1.0), 255.0 / 256.0) + 32768.0; // rounds, the integer is in the low bits
+  const uvec4 q = floatBitsToUint(r);
+  return (q.x + (q.y << 8) + (q.z << 16) + (q.w << 24) - 0x47000000u) ^ SIGN;
+}
+
+uint packFeat(vec4 v)
+{
+  // Same result as floatToE3M4 with fewer registers: the sum rounds to the step of the exponent, and has the mantissa in the low bits
+  const vec4 u = min(abs(v), 1984.0);
+  const uvec4 m = max(floatBitsToUint(u) & 0x7f800000u, uvec4(0x41800000u)) + 0x09800000u;
+  precise const vec4 r = u + uintBitsToFloat(m);
+  const uvec4 q = ((floatBitsToUint(r) - m + (m >> 19) - 2400u) & 0x7fu) | ((floatBitsToUint(v) >> 24) & 0x80u);
+  return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
+}
+
+vec4 unpackAct(uint v)
+{
+  v ^= SIGN;
+  return vec4(uvec4(v & 0xffu, (v >> 8) & 0xffu, (v >> 16) & 0xffu, v >> 24));
+}
+
+// Stores a pair of words of a pixel of the output of a convolution
+void storePair(int conv, uint x, uint y, uint block, uint c, ivec4 acc0, ivec4 acc1, Consts c0, Consts c1)
+{
+  const vec4 v0 = requantize(acc0, c0), v1 = requantize(acc1, c1);
+  if (conv == CONV_SPAT)
+    localB[pairIndex(x, y, block, TW, OC) + c] = uvec2(packAct(v0), packAct(v1));
+  else if (conv == CONV_EXPD)
+    localA[pairIndex(x, y, block, TW, EC) + c] = uvec2(packAct(v0), packAct(v1));
+  else if (conv == CONV_PROJ)
+  {
+    const uint i = pairIndex(x, y, block, TW, OC) + c;
+    const uvec2 w = localB[i];
+    precise const vec4 r0 = unpackAct(w.x) * P.resScale, r1 = unpackAct(w.y) * P.resScale;
+    precise const vec4 s0 = v0 + r0, s1 = v1 + r1;
+    localB[i] = uvec2(packAct(s0), packAct(s1));
+  }
+  else
+  {
+    const uint i = (y * TW + x) * (FC32 / 8) + block * 4u + c;
+    const uvec2 w = uvec2(packFeat(v0), packFeat(v1));
+    if (LAST_FEAT_SRC == 1) localB[i] = w; else localA[i] = w;
+  }
+}
+
+// Requantizes and stores the accumulators of a row of the tile and a block of 32 output channels, i.e. two matrices
+#define STORE_ACCUM(conv, accum0, accum1, row, block) \
+{ \
+  const uint x = gl_SubgroupInvocationID >> 2, c = gl_SubgroupInvocationID & 3u; \
+  storePair(conv, x, row, block, c, ivec4(accum0[0], accum0[1], accum0[2], accum0[3]), \
+            ivec4(accum1[0], accum1[1], accum1[2], accum1[3]), consts0, consts1); \
+  storePair(conv, x + 8u, row, block, c, ivec4(accum0[4], accum0[5], accum0[6], accum0[7]), \
+            ivec4(accum1[4], accum1[5], accum1[6], accum1[7]), consts0, consts1); \
+}
+
+// Stores one word of a pair, i.e. 4 of the output channels. The other one is stored by another subgroup.
+void storeWord(int conv, uint x, uint y, uint block, uint c, int n, ivec4 acc, Consts k)
+{
+  const vec4 v = requantize(acc, k);
+  if (conv == CONV_SPAT)
+    localB[pairIndex(x, y, block, TW, OC) + c][n] = packAct(v);
+  else if (conv == CONV_EXPD)
+    localA[pairIndex(x, y, block, TW, EC) + c][n] = packAct(v);
+  else if (conv == CONV_PROJ)
+  {
+    const uint i = pairIndex(x, y, block, TW, OC) + c;
+    precise const vec4 r = unpackAct(localB[i][n]) * P.resScale;
+    precise const vec4 s = v + r;
+    localB[i][n] = packAct(s);
+  }
+  else
+  {
+    const uint i = (y * TW + x) * (FC32 / 8) + block * 4u + c;
+    if (LAST_FEAT_SRC == 1) localB[i][n] = packFeat(v); else localA[i][n] = packFeat(v);
+  }
+}
+
+// Same as STORE_ACCUM for one matrix, the half n of the 32 output channels
+#define STORE_HALF_ACCUM(conv, accum, row, block, n) \
+{ \
+  const uint x = gl_SubgroupInvocationID >> 2, c = gl_SubgroupInvocationID & 3u; \
+  storeWord(conv, x, row, block, c, n, ivec4(accum[0], accum[1], accum[2], accum[3]), consts); \
+  storeWord(conv, x + 8u, row, block, c, n, ivec4(accum[4], accum[5], accum[6], accum[7]), consts); \
+}
+
+// DEFINE_CONV1, DEFINE_PROJ and DEFINE_CONV3, the definitions of the convolutions, generated by compile_shaders.py
+#include "conv_coopmat_direct.glsl"
+
+DEFINE_CONV3(convSpat, CONV_SPAT, 3, IC, OC,   P.spatWeight, localA, x + k % 3, y + k / 3, IW)
+DEFINE_CONV1(convExpd, CONV_EXPD, 1, OC, EC,   P.expdWeight, localB, x, y, TW)
+DEFINE_PROJ(convProj,  CONV_PROJ, 1, EC, OC,   P.projWeight, localA, x, y, TW)
+DEFINE_CONV1(convFeatB, CONV_FEAT, 1, OC, FC,  P.featWeight, localB, x, y, TW)
+DEFINE_CONV1(convFeatA, CONV_FEAT, 1, EC, FC,  P.featWeight, localA, x, y, TW)
+
+uvec2 maxBytes(uvec2 a, uvec2 b) // of stored activations
+{
+  a ^= SIGN;
+  b ^= SIGN;
+  return (max(a & 0xffu, b & 0xffu) | max(a & 0xff00u, b & 0xff00u) | max(a & 0xff0000u, b & 0xff0000u) |
+          max(a & 0xff000000u, b & 0xff000000u)) ^ SIGN;
+}
+
+// Stores the output of the block, 2x2 max pooled with POOL
+void storeDst(int id, ivec2 tileBegin)
+{
+  const int S = POOL ? 2 : 1;
+  const int dstH = P.H / S, dstW = P.W / S;
+  const uint CStride = getCStride(dstH, dstW) * 4u;
+  const int count = (PIXELS / (S * S)) * (OC / 8);
+  for (uint i = uint(id); i < uint(count); i += gl_WorkGroupSize.x)
+  {
+    const uint c = i % uint(OC / 8);
+    const uint px = i / uint(OC / 8);
+    const ivec2 t = ivec2(px % uint(TW / S), px / uint(TW / S));
+    const ivec2 p = tileBegin / S + t;
+    if (p.x >= dstW || p.y >= dstH)
+      continue;
+
+    const uint j = pairIndex(t.x * S, t.y * S, c >> 2, TW, OC) + (c & 3u);
+    uvec2 v = localB[j];
+    if (POOL)
+    {
+      v = maxBytes(maxBytes(v, localB[j + 4]), maxBytes(localB[j + TW * (OC / 8)], localB[j + TW * (OC / 8) + 4]));
+    }
+    const uint d = (c >> 2) * CStride + uint(p.y * dstW + p.x) * 8u + (c & 3u);
+    P.dst.d[d] = v.x;
+    P.dst.d[d + 4u] = v.y;
+  }
+}
+
+// Returns the raw features 4f .. 4f + 3 of a pixel, which are feature f of its 2x2 shuffled pixels
+uint loadRawFeat(int px, int f)
+{
+  if (f >= FC / 4)
+    return 0u;
+  const int i = px * (FC32 / 8) + (f >> 3) * 4 + (f & 3), n = (f >> 2) & 1;
+  return LAST_FEAT_SRC == 1 ? localB[i][n] : localA[i][n];
+}
+
+// Stores the features pixel shuffled by 2x
+void storeFeat(int id, ivec2 tileBegin)
+{
+  const int wordsB = FEAT_SPLIT > 0 ? FEAT_WORDS_B : 0;
+  const int words = FEAT_WORDS_A + wordsB;
+  for (uint i = uint(id); i < uint(PIXELS * words); i += gl_WorkGroupSize.x)
+  {
+    const int k = int(i % uint(words));
+    const int px = int(i / uint(words));
+    const ivec2 p = tileBegin + ivec2(uint(px) % uint(TW), uint(px) / uint(TW));
+    if (p.x >= P.W || p.y >= P.H)
+      continue;
+
+    const bool isB = k >= FEAT_WORDS_A;
+    const int word = isB ? k - FEAT_WORDS_A : k;
+    uvec4 raw;
+    [[unroll]] for (int j = 0; j < 4; ++j)
+    {
+      const int f = word * 4 + j;
+      if (isB)
+        raw[j] = loadRawFeat(px, FEAT_SPLIT + f);
+      else
+        raw[j] = (FEAT_SPLIT == 0 || f < FEAT_SPLIT) ? loadRawFeat(px, f) : 0u;
+    }
+
+    [[unroll]] for (int s = 0; s < 4; ++s)
+    {
+      const uvec4 b = (raw >> (s * 8)) & 0xffu;
+      const uint v = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+      const int q = (p.y * 2 + (s >> 1)) * (P.W * 2) + p.x * 2 + (s & 1);
+      if (isB)
+        P.featB.d[q * FEAT_WORDS_B + word] = v;
+      else
+        P.featA.d[q * FEAT_WORDS_A + word] = v;
+    }
+  }
+}
+
+void main()
+{
+  const int id = int(gl_LocalInvocationIndex);
+  const ivec2 tileBegin = ivec2(gl_WorkGroupID.xy) * ivec2(TW, TH);
+
+  // The convolutions begin with a barrier, after the first loads of weights
+  loadSource(id, tileBegin);
+  convSpat();
+  if (EXPD)
+  {
+    convExpd();
+  }
+  if (PROJ)
+  {
+    convProj();
+  }
+  if (!EXPD || PROJ)
+  {
+    barrier();
+    storeDst(id, tileBegin);
+  }
+  if (FEAT)
+  {
+    // With an output, the features overwrite the source or the expansion, which are no longer needed
+    if (LAST_FEAT_SRC == 1)
+      convFeatA();
+    else
+      convFeatB();
+    barrier();
+    storeFeat(id, tileBegin);
+  }
+}

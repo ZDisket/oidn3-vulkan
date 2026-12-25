@@ -1,0 +1,84 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+
+// Reductions of the autoexposure, as tree reductions over the invocations of a workgroup:
+//   - Sums the log2 of the bin luminances of a workgroup striding over the bins, and counts the bins
+//     taken into account.
+//   - With FINAL, reduces the sums and counts of the workgroups in a single workgroup, and computes
+//     the exposure.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+const int groupSize = 128;
+layout(local_size_x = groupSize) in;
+
+layout(constant_id = 0) const bool FINAL = false;
+
+layout(push_constant, std430) uniform Params
+{
+  Floats bins;
+  Floats sums;           // groupCount sums, then groupCount counts
+  Floats result;         // FINAL only
+  int size;              // number of bins, or of workgroups with FINAL
+  int groupCount;
+  float smoothingWeight; // of the new value (1 = no smoothing), see Autoexposure::setSmoothing
+} P;
+
+shared vec2 local[groupSize];
+
+void main()
+{
+  const int id = int(gl_LocalInvocationIndex);
+
+  vec2 v = vec2(0.0); // sum and count
+  if (FINAL)
+  {
+    if (id < P.size)
+      v = vec2(P.sums.d[id], P.sums.d[P.size + id]);
+  }
+  else
+  {
+    for (int i = int(gl_GlobalInvocationID.x); i < P.size; i += P.groupCount * groupSize)
+    {
+      const float L = P.bins.d[i];
+      if (L > 1e-8)
+        v += vec2(log2(L), 1.0);
+    }
+  }
+  local[id] = v;
+
+  for (int i = groupSize / 2; i > 0; i /= 2)
+  {
+    barrier();
+    if (id < i)
+      local[id] += local[id + i];
+  }
+  barrier();
+  if (id != 0)
+    return;
+  v = local[0];
+
+  if (FINAL)
+  {
+    // Fall back to the previous (persisted) exposure, or 1 when unsmoothed, if no valid estimate can
+    // be made (e.g. for a black image)
+    const float prev = P.smoothingWeight < 1.0 ? P.result.d[0] : 1.0;
+    float value = v.y > 0.0 ? 0.18 / exp2(v.x / v.y) : prev;
+    if (!(value > 0.0 && value <= FLT_MAX))
+      value = prev;
+
+    // Smooth the brightness (inverse exposure) so near-black frames do not dominate the average
+    if (P.smoothingWeight < 1.0)
+      value = 1.0 / (P.smoothingWeight / value + (1.0 - P.smoothingWeight) / prev);
+    P.result.d[0] = value;
+  }
+  else
+  {
+    const int group = int(gl_WorkGroupID.x);
+    P.sums.d[group] = v.x;
+    P.sums.d[P.groupCount + group] = v.y;
+  }
+}

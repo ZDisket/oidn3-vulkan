@@ -38,6 +38,12 @@ Version History
     SYCL devices on Windows, which can be queried with the `textureSupported`
     device parameter
 -   Added support for importing external semaphores on SYCL devices
+-   Added a Vulkan device backend (`OIDN_DEVICE_TYPE_VULKAN`) for GPUs with Vulkan
+    1.2 and `bufferDeviceAddress`, tested only on NVIDIA GPUs on Linux. Filters can
+    be recorded directly into command buffers of the application with the new
+    `oidnExecuteVulkanFilterAsync` API function, and buffers can be imported with
+    `oidnNewSharedBufferFromVulkan`. Devices are created from an application
+    `VkDevice` and a queue for internal operations with `oidnNewVulkanDevice`
 -   Merged the `oidnUnsetFilterImage` and `oidnUnsetFilterData` API functions into
     a single generic `oidnUnsetFilterParam`
 -   Removed the `hdr` filter parameter; HDR and LDR color images are now treated

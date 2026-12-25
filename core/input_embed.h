@@ -79,7 +79,7 @@ OIDN_NAMESPACE_BEGIN
     virtual void updateBias() {}
     void check();
 
-    Image* getMainSrc()
+    Image* getMainSrc() const
     {
       return color ? color.get() : (albedo ? albedo.get() : normal.get());
     }

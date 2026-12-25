@@ -45,8 +45,9 @@ count, content type, scene, etc., it is possible to train the model using the
 included training toolkit and user-provided image datasets.
 
 Intel Open Image Denoise supports a wide variety of CPUs and GPUs from different
-vendors, as listed below. Currently only Intel GPUs are supported; CPU support
-and support for GPUs from other vendors will be re-added before the final
+vendors, as listed below. Currently only Intel GPUs are supported natively, and
+other GPUs through Vulkan; CPU support
+and native support for GPUs from other vendors will be re-added before the final
 release.
 
 -   Intel® 64 architecture compatible CPUs (with at least SSE4.1)
@@ -62,7 +63,10 @@ release.
     Xe3p-XPC microarchitectures). XMX support is *required*: Intel GPUs without
     it, e.g. Xe-LP and Xe-LPG based ones, are not supported anymore
 
--   GPUs from other vendors, including NVIDIA, AMD, and Apple GPUs (*not*
+-   GPUs with Vulkan 1.2 and `bufferDeviceAddress` (tested only on NVIDIA GPUs on
+    Linux); `VK_KHR_cooperative_matrix` is recommended for performance
+
+-   Native support for GPUs from other vendors, including NVIDIA, AMD, and Apple GPUs (*not*
     available yet; the supported architectures are still to be determined)
 
 It runs on most machines ranging from laptops to workstations and compute nodes

@@ -102,7 +102,7 @@ Intel® oneAPI DPC++/C++ Compiler in your `PATH`.
 
         cmake -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ..
 
-    If you are building with SYCL support, which is enabled by default, you must
+    If you are building with SYCL support (`OIDN_DEVICE_SYCL`), you must
     set the DPC++ compiler (`clang`/`clang++` or `icx`/`icpx`) as the C/C++
     compiler here. Note that the compiler variables cannot be changed after the
     first `cmake` or `ccmake` run.
@@ -112,7 +112,7 @@ Intel® oneAPI DPC++/C++ Compiler in your `PATH`.
         ccmake ..
 
 -   Make sure to properly set the build mode and enable the components and
-    options you need. By default only SYCL device support is built. Then type
+    options you need. By default only Vulkan device support is built. Then type
     'c'onfigure and 'g'enerate. When back on the command prompt, build the
     library using
 
@@ -154,7 +154,7 @@ all devices can be built using the Visual Studio generator (e.g. SYCL).
 
         cmake -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ..
 
-    If you are building with SYCL support, which is enabled by default, you must
+    If you are building with SYCL support (`OIDN_DEVICE_SYCL`), you must
     set the DPC++ compiler (`clang`/`clang++` or `icx`) as the C/C++ compiler
     here. Note that the compiler variables cannot be changed after the first
     `cmake` or `cmake-gui` run.
@@ -164,7 +164,7 @@ all devices can be built using the Visual Studio generator (e.g. SYCL).
         cmake-gui ..
 
 -   Make sure to properly set the build mode and enable the components and
-    options you need. By default only SYCL device support is built. Then click on
+    options you need. By default only Vulkan device support is built. Then click on
     Configure and Generate. When back on the command prompt, build the library
     using
 
@@ -193,8 +193,15 @@ The following list describes the options that can be configured in CMake:
   symbols inside. This is also added as an outer namespace for the C++ wrapper
   API. By default no namespace is used and plain C symbols are exported.
 
-- `OIDN_DEVICE_SYCL`: Enable SYCL device support for Intel GPUs (ON by
-  default).
+- `OIDN_DEVICE_VULKAN`: Enable Vulkan device support (ON by default). It needs
+  no additional prerequisites: the Vulkan headers and the compiled shaders are
+  included, and the Vulkan loader is found at runtime. After changing a shader
+  in `devices/vulkan/shaders`, run `devices/vulkan/compile_shaders.py`, which
+  needs `glslangValidator` and `spirv-val` from the Vulkan SDK. On Windows it can
+  also be built with MinGW-w64.
+
+- `OIDN_DEVICE_SYCL`: Enable SYCL device support for Intel GPUs (OFF by
+  default in this version).
 
 - `OIDN_DEVICE_SYCL_AOT`: Enable ahead-of-time (AOT) compilation for SYCL
   kernels (OFF by default). Turning this on adds dependency on OCLOC at

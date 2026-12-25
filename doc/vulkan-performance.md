@@ -1,0 +1,183 @@
+# Performance of the Vulkan kernels
+
+The kernels are 2 to 3.5 times as fast as the first complete version, with the same accuracy.
+The measurements are kept so that nobody repeats the failed attempts. RTX 5090, driver 580.178.04, GPU ms per image:
+
+| | 1080p 2x | 4K 2x |
+|---|---|---|
+| Cooperative matrices | 5.1 -> 1.37 | 18.9 -> 4.95 |
+| Cooperative matrices, generic kernels | 5.1 -> 2.0 | 18.9 -> 6.8 |
+| Integer dot products | 11.0 -> 5.2 | 41.8 -> 18.9 |
+| FP32, before: 32-bit integers | 19.9 -> 10.0 | 68.5 -> 38.2 |
+
+## What helped
+
+- **Loading the matrices costs more than multiplying them.** So every matrix of activations is now
+  used for the output rows of all 3 vertical taps and for 32 output channels, and the tiles are taller (up to 16x8, if
+  they fit into shared memory), which reuses the weights.
+- **Requantizing** was the next largest cost (0.3 of 2.6 ms). The scales and biases are now loaded once per block of
+  output channels instead of for every pixel, and two matrices of accumulators share a subgroup barrier: 2.60 -> 2.43
+  ms of GPU time.
+- **Each matrix is contiguous in memory** (`localIndex` in `conv_block_coopmat.comp`). The rows of a matrix of activations
+  were 96 to 256 bytes apart in shared memory, now 32, probably so that they no longer wait for the same memory bank. The
+  weights are stored as 32x16 matrices too. An invocation now requantizes 4 of 32 channels instead of 4 of each 16, thus
+  a subgroup writes whole pixels. Together 2.43 -> 1.92 ms of GPU time. The results are bit-identical.
+- **Direct access to the matrix elements** (`conv_block_coopmat_direct.comp`), 1.92 -> 1.51 ms of GPU time at 1080p and
+  6.7 -> 5.3 at 4K, bit-identical. `coopmat_direct.glsl` describes the layout. In detail:
+  - The accumulators are requantized in the registers, not through shared memory. For this the host permutes the
+    output channels so that an invocation has whole words: 1.86 -> 1.77.
+  - An invocation loads its 16 weights as one `uvec4`, which the host has put in this order: -> 1.73.
+  - Shared memory holds pairs of words which one invocation writes at once: -> 1.67.
+  - Fewer registers, because a core then runs more subgroups at a time. The thresholds are about 126, 168 and 255
+    registers for 16, 12 and 8 subgroups. The 3x3 loop is not unrolled, the constants are loaded after the products,
+    and `packFeat` needs a third fewer: -> 1.59.
+  - The first steps have tiles of 10 rows, computed by twice as many subgroups: -> 1.51.
+  - These subgroups first had half of the rows each. Now each has all rows and half of the output channels, i.e. one
+    matrix of weights instead of two at a time. So the weights are loaded half as often with as many registers. This
+    also made tiles of 6 rows the fastest for the decoder, instead of 5: 1.46 -> 1.42 at 1080p, 5.23 -> 5.12 at 4K, 2.46 ->
+    2.35 at 1440p and 0.81 -> 0.73 at 720p.
+  - **Code size.** A block with all 4 convolutions in tiles of 6 rows had about 67 KB of code and took 0.47 ms instead of
+    0.38 (spatial filter at 4K). Rolling the loop of any one of its 1x1 convolutions avoids that, so it probably did not
+    fit into the instruction cache. Other loops are faster unrolled in the high tiles, so only the projection is not.
+  - The workgroups start at different input channels, so they do not all read the same weights at once: 1.92 -> 1.86.
+  - The weights are loaded one step before their use, also across the blocks of output channels, and the first ones
+    before the barrier: 1.51 -> 1.47 together with the next point. Two steps ahead is 15 % slower. Loading all rows of the activations one step earlier too saves another 0.3 % (10 alternating pairs).
+  - The small steps in the middle of the network have fewer tiles than the GPU has cores, so the time of one tile
+    counts. They have a subgroup or two for each block of output channels, and small code: unrolling makes them up to
+    two thirds slower, probably because each step has to fetch its code first.
+  - Cheaper requantization, 1.42 -> 1.40: the scales and biases are divided by 256, which is exact, so that a clamp to
+    0 .. 1, which is free, replaces a comparison. And the accumulators begin with the corrections, except in the
+    tiles of 10 rows, where this is 50 % slower.
+  - The sums are converted to floating point by adding the bits of 1.5 * 2^23, which is 0.3 % faster (0.0 to 0.34,
+    by mode). This is exact within +-2^22. Sums beyond keep their order, so it is exact too if the output is saturated
+    there. `VulkanConvBlock::appendConv` checks this for every output channel when it gets the weights, and else the
+    block uses the normal conversion. All shipped weights pass. Of the 8576 channels of the spatial and
+    the full temporal filter, 385 do so only because of the saturation. Tested with altered weights which fail: the
+    blocks then use the normal conversion, and the results are identical to those without matrices.
+- **Larger workgroups for the input embedding**, 32x8 pixels instead of 8x8: 0.34 -> 0.32 ms at 1080p, 1.23 -> 1.14 at
+  4K, spatial 0.26 -> 0.21. Its code has 118 KB, which probably does not fit into the instruction cache, and this way
+  more invocations run it together. With FP16 matrices 16x8 is the best, which gains 2 %.
+- Automatic exposure: workgroups of 8 bins instead of 64, so that all cores have work: 0.017 -> 0.008 ms.
+- **FP16 matrices for the input embedding** (optional): 0.34 -> 0.19 ms. The attempt in the table below failed because
+  of the copies between shared memory and matrices, which the direct access avoids.
+- The loop must be **explicit code with literal sizes**. NVIDIA's driver makes the same loop 4 times slower if the
+  matrix sizes are specialization constants, and slower too with arrays of matrices. Therefore `compile_shaders.py`
+  generates it (`generate_conv`), for each size of the matrices and of the tile.
+- Without cooperative matrices: an invocation computes a window of 2x4 pixels, whose source with the halo is in
+  registers. FP32 `fma` is exact for these values and twice as fast as 32-bit integer multiplication.
+- Input embedding (1.75 -> 0.34 ms): the weights in a **uniform buffer** instead of a storage buffer, and `vec4`
+  chains of `fma`.
+- Small passes: vector loads and stores instead of words, no atomics where a word belongs to one pixel, one
+  division per pixel instead of one per tap.
+- Starting to compile the small kernels at the commit too, not at the first image, which took 1.1 s without a driver
+  cache: now 6 ms, and the commit takes as long as before.
+- Compiling the pipelines in parallel: first start 6.1 -> 3.4 s, and 18.3 -> 2.6 s without cooperative matrices.
+
+## What did not
+
+| Attempt | Result |
+|---|---|
+| `VK_NV_cooperative_matrix2`: flexible sizes, tensor addressing, in-matrix requantization | 3.2 ms at best, against 2.9 |
+| Weights of the convolutions in uniform buffers, dot products | 22.5 ms, against 5.4 |
+| Loading the activations directly from the buffer instead of from shared memory | no gain |
+| 64 output channels per matrix of activations (32 accumulators) | compiles for more than 20 s |
+| Two products in one 32-bit integer multiplication | 12.6 ms, against 10.3 with FP32 |
+| Generic kernels: tiles with 10 rows | no gain, longer compilation |
+| 8 subgroups with half of the rows each, which need fewer registers | 33 % slower |
+| Generic kernels: loading the weights one or two steps before they are used | 0 to 0.8 % faster |
+| Weights in the order in which they are loaded | no gain |
+| Input embedding with FP16 cooperative matrices, without direct access | 0.33 ms at best, against 0.34: copying to and from the matrices costs as much as they save |
+| Requantizing in the matrix registers | not allowed: it needs 16x16 Int8 matrices, which the driver does not list |
+| Expansion in two halves of the tile, for less shared memory and so taller tiles | 0.5 % faster with 48 KB, nothing with 32 KB |
+| Loops over the channels instead of unrolled matrix code | first start 0.6 to 1 s shorter, but each image 2 to 5 % slower |
+| Direct access: loading the activations by element too, and the transposed product | 28 % slower |
+| Direct access: only registers between the last convolutions, no shared memory | 10 % slower, the weights are reused less |
+| Direct access: the rows of a tile in parts for the decoder (2x2, 2x3, 2x4 rows) | 25 to 30 % slower, fewer tiles fit on a core |
+| Direct access: other heights with halves of the output channels (4, 5, 7, 8, 12 and 14 rows), each with rolled and unrolled loops, and half or twice as many subgroups | up to 49 % slower. 7 rows for the blocks of the decoder with up to 96 channels: 1080p 0.4 % faster, 4K 0.1 to 0.2 %, 720p the same, 1440p 0.3 % slower. This depends on how the tiles fit on the 170 cores |
+| Direct access: reading each pixel of the upsampled source once for 2x2 pixels, not 4 times | 1 % slower |
+| Input embedding: skipping the 2 or 3 channels which are always zero, or a cheaper conversion to bytes | exact, but 5 to 60 % slower: the driver then keeps values in memory instead of registers |
+| Input embedding: inputs through shared memory; a loop in the second convolution; tiles of 24, 40 or 48 pixels | up to 160 % slower |
+| Input embedding: other order of the loops, a barrier before the convolutions | within 0.4 % of the image |
+| Input embedding: warping the history by rows, 99 instead of 142 registers | the warp alone is up to 17 % faster, the whole kernel 15 to 28 % slower |
+| Input embedding: the same with fewer zero channels, a cheaper conversion or one path for the edges | 8 % to many times slower, values are kept in memory |
+| Input embedding: loops with 2 or 4 passes for smaller code | the driver unrolls them again |
+| Input embedding: warping in a kernel of its own (estimated from the parts) | 0.27 + 0.07 ms, against 0.32 |
+| Input embedding: a cache of the history in shared memory for each workgroup, with direct reads if the motion varies too much | bit-identical, 11 to 13 % slower. Even if filling the cache were free, it would save only 1 % of the image |
+| Input embedding: both history images interleaved, 16 loads instead of 32 (only the speed was tried) | no gain at 1080p, 1 % slower at 4K |
+| Output filter: other workgroups (16x8, 8x16, 16x16, 32x8, 64 or fewer) | 0.2 % faster at best |
+| Skipping matrices of weights which are zero | there are none among the 3300 to 3500 of each network |
+| Winograd convolution, F(2x2, 3x3) (only calculated) | the transformed weights reach 1152 and do not fit into Int8. FP16 matrices have half the rate, which leaves 11 % of the products of the 3x3 convolutions, less than the transforms cost. Sums can also exceed 2^24, so FP32 would not be exact |
+| Direct access: other tile heights, loops for 1x1, 4x4 and 2x8 tiles for 1x1, barriers against early loads | 0 to 10 % slower |
+| Input embedding in FP32: weights as literals | 2.6 times slower |
+| Input embedding in FP32: 2 pixels per invocation, so that each weight is used twice | 1.9 times slower, 231 registers |
+| Input embedding in FP32: loops, for smaller code | 0 to 23 % slower |
+| Optional FP16 input embedding: loading weights earlier | no gain |
+| Optional FP16 input embedding: also the rests of the rounded inputs in the temporal filter | 29 % slower, not more accurate than FP32 in another order; the spatial filter does it |
+| Direct access: shared memory in vectors of 4 words instead of 2 | 2 to 16 % slower |
+| Direct access: scales and biases loaded before the products | 13 % slower, more registers |
+| Direct access: loading 2, 4 or 8 vectors of the source at a time | 0 to 2 % slower |
+| No barriers at all between the kernels (wrong output, only to measure what overlapping kernels could gain) | no gain at 1080p and 4K |
+| Automatic exposure: both reductions in one workgroup | 0.002 ms faster at 2x, 0.008 slower at 1x |
+| Output filter: window in shared memory, other stores | no gain |
+| Pyramid: workgroups of 64 or 256, color without a cache or in one of `vec4`, stores of 4 words | 0 to 19 % slower |
+| Direct access: loading only 1, 2 or 4 rows of the activations one step before their use | no measurable gain |
+| Input embedding: not storing the warped history, which the pyramid would warp again | saves 0.007 ms at most, 0.03 at 4K, before the cost of warping twice |
+| Dot products: accumulating instruction (`OpSDotAccSat`) | 8.3 ms, against 5.1 |
+| Dot products: other unrolling, order of loads, distribution of the windows | 0 to 10 % slower |
+
+## What limits the speed now
+
+GPU time at 1080p 2x, from removing or doubling parts of the kernels:
+
+- Integer dot products, 5.1 ms: the dot products themselves take about 3.4 ms, so there is little left to gain
+  without a smaller network.
+- Cooperative matrices, 1.37 ms, of which the convolutions take 0.89.
+  - NVIDIA states 838 TOPS for Int8 at 2407 MHz, i.e. 1024 products per core and clock. This is what the products
+    reach: computing them once more costs 0.164 ms in the first step and 0.226 in the last, and at the 2775 MHz
+    measured the stated rate gives 0.161 and 0.230. All products need 0.50 ms.
+  - The kernels take 0.75 ms if a matrix is loaded only once per block, i.e. with almost free loads (measured with the
+    tiles in rows, 0.95 ms). So all loads together cost about 0.15 ms, 11 % of the image, and this is the most that
+    better loading could save.
+  - Loading every matrix of activations twice costs nothing measurable, and every matrix of weights twice 0.10 ms
+    (with the tiles in rows). Half of the latter was then saved by the tiles in halves of the output channels.
+  - The loads are hardly waited for any more: loading the activations earlier too gained 0.3 %. What is left is their
+    number. A matrix would have to be used more often, but taller tiles and more output channels at a time are slower,
+    as they need more registers or shared memory.
+  - The parts without matrices, each measured by removing it (before the cheaper requantization): the requantization
+    takes 0.10 ms, reading the source 0.05, and writing the output nothing measurable.
+- Input embedding, 0.32 ms, or 0.19 with FP16 matrices. Measured at 1080p with kernels which do only a part of it:
+
+  | Kernel | ms |
+  |---|---|
+  | Its 3840 FP32 products per pixel at the nominal rate (calculated) | 0.133 |
+  | As many products in the best loop found, all values in registers | 0.148 |
+  | The same with the weights from the uniform buffer | 0.178 to 0.184 |
+  | The same without a loop, i.e. with long code, in workgroups of 8x8 / 32x8 | 0.234 / 0.182 |
+  | Only the two convolutions of the network, 32x8 | 0.209 |
+  | Everything except the convolutions, 32x8 | 0.141, half of it for warping the history |
+  | The whole kernel, 32x8 | 0.317 |
+
+  So the whole takes less than its two parts alone (0.35 ms), and no time is lost beyond them. The code and the weights
+  together have about 133 KB, and the kernel is slower with fewer registers, as more subgroups then run at a time. This
+  fits to a full instruction cache, but the size of that is not measured.
+- Pyramid, 0.05 ms, at 4K 0.25: it moves about 46 bytes per pixel, which takes about 0.21 ms at 4K at the bandwidth of
+  the memory. Its arithmetic takes 0.09 ms.
+- Output filter, 0.05 ms for the finest level, at 4K 0.23: it moves about 42 bytes per pixel, which takes about 0.19 ms
+  at 4K at the bandwidth of the memory.
+- At 4K the card runs at its power limit (550 W) in a benchmark without pauses.
+
+Beware of measuring by removing parts: with constant inputs the compiler drops products of unrolled loops, which once
+led to the wrong conclusion that the products take only 0.30 ms. And check that each variant was really built. And the difference of two times is not the time of the
+part, because workgroups overlap. Repeating a part is safer. And compare the output of each variant
+before its speed: a macro parameter named `w` also replaced the component in `v.w`, which compiled, was 1 to 2 %
+faster, and wrong.
+
+A step can be slow for a reason which has nothing to do with the change: compare tile heights with rolled and unrolled
+loops, as the limit of the code size otherwise hides which height is best.
+
+## One test hung the GPU
+
+An experiment with 32x8 tiles and 8 subgroups ended in `VK_ERROR_DEVICE_LOST`. That tile needs
+more than the 49152 bytes of shared memory the GPU has, which is probably the cause. Check
+`getSharedByteSize` before trying larger tiles.
+
