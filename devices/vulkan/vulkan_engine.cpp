@@ -749,7 +749,7 @@ OIDN_NAMESPACE_BEGIN
       return false;
     int& result = coopMatDirect[isFloat16];
     if (result < 0)
-      result = probeCoopMatDirect(this, isFloat16);
+      result = probeCoopMatDirect(this, isFloat16, isFloat16 ? nullptr : &fastPackHalf);
     return result != 0;
   }
 

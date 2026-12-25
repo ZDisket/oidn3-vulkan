@@ -18,6 +18,11 @@ layout(constant_id = 2) const bool BLEND = true;     // all levels but the coars
 layout(constant_id = 3) const bool TO_IMAGE = false; // the finest level
 layout(constant_id = 4) const bool HISTORY = false;  // store the output history
 layout(constant_id = 5) const int  FEAT_WORDS = 4;   // words per pixel of the features (4 or 8)
+layout(constant_id = 6) const bool FAST_PACK_HALF = false;
+layout(constant_id = 7) const uint DST_FORMAT = 0u;  // 0=generic, 1=half4a, 2=half3a(wStride>=8), 3=float4a, 4=float3
+
+uint packH(vec2 v) { return FAST_PACK_HALF ? packHalf2x16(v) : packHalf(v); }
+uvec2 packH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
 
 const int KK = K * K;
 const int R  = K / 2;
@@ -52,12 +57,36 @@ uvec2 clampHalf4(uvec2 v)
 // The bytes between the pixels are not changed.
 void storePixel(int h, int w, uvec2 v)
 {
-  const uint flags = P.dstImage.flags;
-  const uint misalign = imageMisalign(P.dstImage);
-  const int channels = int(flags & 7u);
   const uint offset = pixelOffset(P.dstImage, h, w);
   const uint i = offset >> 2;
   Words p = Words(P.dstImage.ptr);
+
+  if (DST_FORMAT == 1u)
+  {
+    Pairs(P.dstImage.ptr).d[offset >> 3] = v;
+    return;
+  }
+  if (DST_FORMAT == 2u)
+  {
+    p.d[i] = v.x;
+    p.d[i + 1u] = (p.d[i + 1u] & 0xffff0000u) | (v.y & 0xffffu);
+    return;
+  }
+  if (DST_FORMAT == 3u)
+  {
+    Quads(P.dstImage.ptr).d[offset >> 4] = floatBitsToUint(unpackHalf4(v));
+    return;
+  }
+  if (DST_FORMAT == 4u)
+  {
+    const uvec4 f = floatBitsToUint(unpackHalf4(v));
+    p.d[i] = f.x; p.d[i + 1u] = f.y; p.d[i + 2u] = f.z;
+    return;
+  }
+
+  const uint flags = P.dstImage.flags;
+  const uint misalign = imageMisalign(P.dstImage);
+  const int channels = int(flags & 7u);
 
   if ((flags & IMAGE_HALF) != 0u)
   {
@@ -110,6 +139,12 @@ void storePixel(int h, int w, uvec2 v)
 // Stores the pixels w and w + 1 (w is even)
 void storePixels(int h, int w, uvec2 a, uvec2 b)
 {
+  if (DST_FORMAT != 0u)
+  {
+    storePixel(h, w, a);
+    storePixel(h, w + 1, b);
+    return;
+  }
   const uint flags = P.dstImage.flags;
   if (flags == (IMAGE_HALF | 3u) && P.dstImage.wStride == 6u)
   {
@@ -140,8 +175,30 @@ void storePixels(int h, int w, uvec2 a, uvec2 b)
 
 #endif
 
+const bool USE_FINE_SHMEM = (K == 3);
+const int FINE_SH_H = 8 + 2 * R, FINE_SH_W = 10;
+shared uint fineCache[USE_FINE_SHMEM ? FINE_SH_H * FINE_SH_W * 4 : 1];
+
 void main()
 {
+  if (USE_FINE_SHMEM)
+  {
+    const int tid = int(gl_LocalInvocationIndex);
+    const int wgH = int(gl_WorkGroupID.y) * 8;
+    const int wgW = int(gl_WorkGroupID.x) * 8;
+    const int finePitchW = P.finePitch >> 1;
+    const int fineWordsW = P.W >> 1;
+    for (int i = tid; i < FINE_SH_H * FINE_SH_W; i += 64)
+    {
+      const int sy = i / FINE_SH_W, sx = i % FINE_SH_W;
+      const int hTap = clampIndex(wgH + sy - R, P.H);
+      const int wWord = clampIndex(wgW + sx - 1, fineWordsW);
+      [[unroll]] for (int c = 0; c < C; ++c)
+        fineCache[i * C + c] = P.fine.d[(c * P.H + hTap) * finePitchW + wWord];
+    }
+    barrier();
+  }
+
   const int h = int(gl_GlobalInvocationID.y);
   const int w = int(gl_GlobalInvocationID.x) * 2;
   if (h >= P.outH || w >= P.outW)
@@ -195,16 +252,28 @@ void main()
     const bool atBegin = w == 0, atEnd = w + 2 >= P.W;
     const int pitch = P.finePitch >> 1; // in words
     const ivec3 wTap = ivec3(atBegin ? 0 : w - 2, w, atEnd ? P.W - 2 : w + 2) >> 1;
+    const int lx = int(gl_LocalInvocationID.x), ly = int(gl_LocalInvocationID.y);
     [[unroll]] for (int kh = 0; kh < K; ++kh)
     {
       const int hTap = clampIndex(h + kh - R, P.H);
+      const int sBase = ((ly + kh) * FINE_SH_W + lx) * C;
       vec4 row[6] = vec4[6](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
       [[unroll]] for (int c = 0; c < C; ++c)
       {
-        const ivec3 i = (c * P.H + hTap) * pitch + wTap;
-        const vec2 v0 = unpackHalf(P.fine.d[i.x]);
-        const vec2 v1 = unpackHalf(P.fine.d[i.y]);
-        const vec2 v2 = unpackHalf(P.fine.d[i.z]);
+        vec2 v0, v1, v2;
+        if (USE_FINE_SHMEM)
+        {
+          v0 = unpackHalf(fineCache[sBase + c]);
+          v1 = unpackHalf(fineCache[sBase + C + c]);
+          v2 = unpackHalf(fineCache[sBase + 2 * C + c]);
+        }
+        else
+        {
+          const ivec3 i = (c * P.H + hTap) * pitch + wTap;
+          v0 = unpackHalf(P.fine.d[i.x]);
+          v1 = unpackHalf(P.fine.d[i.y]);
+          v2 = unpackHalf(P.fine.d[i.z]);
+        }
         row[0][c] = v0.x;
         row[1][c] = atBegin ? v0.x : v0.y;
         row[2][c] = v1.x;
@@ -284,8 +353,8 @@ void main()
   {
     const bool both = w + 1 < P.outW;
     // The history keeps the output before it is clamped to >= 0
-    const uvec2 v0 = packHalf4(result[0]);
-    const uvec2 v1 = packHalf4(result[1]);
+    const uvec2 v0 = packH4(result[0]);
+    const uvec2 v1 = packH4(result[1]);
     if (HISTORY)
     {
       const int i = h * P.dstPitch + w;
@@ -321,6 +390,6 @@ void main()
   else
   {
     [[unroll]] for (int c = 0; c < C; ++c)
-      P.dst.d[((c * P.H + h) * P.dstPitch + w) >> 1] = packHalf(vec2(result[0][c], result[1][c]));
+      P.dst.d[((c * P.H + h) * P.dstPitch + w) >> 1] = packH(vec2(result[0][c], result[1][c]));
   }
 }

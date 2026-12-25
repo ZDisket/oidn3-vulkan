@@ -159,6 +159,7 @@ OIDN_NAMESPACE_BEGIN
     // Returns whether the elements of the cooperative matrices are where the faster kernels expect them (see
     // coopmat_direct.glsl). The first call submits a kernel to find this out, and waits for it.
     bool isCoopMatDirect(bool isFloat16 = false);
+    bool hasFastPackHalf() const { return fastPackHalf; }
 
     // Updates a buffer (up to 64 KB, a multiple of 4 bytes) in the order of the kernels
     void submitUpdate(VkBuffer dst, size_t dstByteOffset, const void* src, size_t byteSize);
@@ -244,6 +245,7 @@ OIDN_NAMESPACE_BEGIN
     std::map<std::tuple<const VulkanShader*, std::vector<uint32_t>, VkFormat>,
              std::unique_ptr<VulkanPipeline>> pipelines;
 
+    bool fastPackHalf = false; // verified by the Int8 probe
     int coopMatDirect[2] = {-1, -1}; // for Int8 and FP16, -1 if unknown
 
     // Descriptor sets are never updated, so they may be in use by the command buffers of the application

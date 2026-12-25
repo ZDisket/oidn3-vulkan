@@ -32,6 +32,52 @@ layout(constant_id = 3) const int  C  = 3;   // channels of the image (TEMPORAL 
 layout(constant_id = 4) const bool TEMPORAL = true;
 layout(constant_id = 5) const int  TW = 8;   // tile in pixels, 8x8, 16x8 or 32x8
 layout(constant_id = 6) const int  TH = 8;
+layout(constant_id = 8) const uint TRANSFER_FUNC = 4u; // 0..3=fixed, 4=runtime P.transferFunc
+layout(constant_id = 9) const uint COLOR_FLAGS = 4u;   // 0..3=fixed, 4=runtime P.flags
+layout(constant_id = 10) const bool HAS_EXPOSURE_IMG = true;
+layout(constant_id = 11) const bool FAST_PACK_HALF = false;
+layout(constant_id = 12) const uint IMG_FORMAT = 0u;   // 0=generic, 1=halfAligned, 2=float3, 3=float4a
+
+layout(constant_id = 13) const int ACTUAL_IC = 26; // channels before padding
+
+uvec2 packH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
+
+#if !defined(TEXTURE)
+vec3 loadSpec3(Image im, int h, int w)
+{
+  if (IMG_FORMAT == 1u)
+    return unpackHalf4(Pairs(im.ptr).d[pixelOffset(im, h, w) >> 3]).xyz;
+  if (IMG_FORMAT == 2u)
+  {
+    const uint i = pixelOffset(im, h, w) >> 2;
+    Words p = Words(im.ptr);
+    return uintBitsToFloat(uvec3(p.d[i], p.d[i + 1u], p.d[i + 2u]));
+  }
+  if (IMG_FORMAT == 3u)
+    return uintBitsToFloat(Quads(im.ptr).d[pixelOffset(im, h, w) >> 4]).xyz;
+  return loadBufferFast(im, h, w).xyz;
+}
+
+float loadSpec1(Image im, int h, int w)
+{
+  if (IMG_FORMAT == 1u)
+  {
+    const uint off = pixelOffset(im, h, w);
+    const vec2 h2 = unpackHalf(Words(im.ptr).d[off >> 2]);
+    return (off & 2u) != 0u ? h2.y : h2.x;
+  }
+  if (IMG_FORMAT == 2u || IMG_FORMAT == 3u)
+    return uintBitsToFloat(Words(im.ptr).d[pixelOffset(im, h, w) >> 2]);
+  return loadBufferFast(im, h, w).x;
+}
+#define LOAD_SPEC3(im, tex, h, w) (IMG_FORMAT != 0u ? loadSpec3(im, h, w) : LOAD_FAST3(im, tex, h, w))
+#define LOAD_SPEC2(im, tex, h, w) (IMG_FORMAT != 0u ? loadSpec3(im, h, w).xy : LOAD_FAST(im, tex, h, w).xy)
+#define LOAD_SPEC1(im, tex, h, w) (IMG_FORMAT != 0u ? loadSpec1(im, h, w) : LOAD_FAST(im, tex, h, w).x)
+#else
+#define LOAD_SPEC3(im, tex, h, w) LOAD_FAST3(im, tex, h, w)
+#define LOAD_SPEC2(im, tex, h, w) LOAD_FAST(im, tex, h, w).xy
+#define LOAD_SPEC1(im, tex, h, w) LOAD_FAST(im, tex, h, w).x
+#endif
 
 const int PIXELS = TW * TH;
 
@@ -151,7 +197,8 @@ float puForward(float y)
 
 vec3 transferForward(vec3 v)
 {
-  switch (P.transferFunc)
+  const uint tf = TRANSFER_FUNC < 4u ? TRANSFER_FUNC : P.transferFunc;
+  switch (tf)
   {
   case 1u: return vec3(srgbForward(v.x), srgbForward(v.y), srgbForward(v.z));
   case 2u: return vec3(puForward(v.x), puForward(v.y), puForward(v.z)) * P.normScale;
@@ -162,17 +209,22 @@ vec3 transferForward(vec3 v)
 
 float loadExposure()
 {
-  if (P.exposure.flags != 0u)
+  if (HAS_EXPOSURE_IMG && P.exposure.flags != 0u)
     return LOAD_FAST(P.exposure, exposureTex, 0, 0).x;
   return Floats(P.exposurePtr).d[0];
 }
 
 vec3 encodeColor(vec3 v, float exposureScale)
 {
-  const bool snorm = (P.flags & FLAG_SNORM) != 0u;
-  v = clamp(nanToZero(v * exposureScale), snorm ? -1.0 : 0.0, (P.flags & FLAG_HDR) != 0u ? FLT_MAX : 1.0);
-  if (snorm)
+  const uint fl = COLOR_FLAGS < 4u ? COLOR_FLAGS : P.flags;
+  const bool snorm = (fl & FLAG_SNORM) != 0u;
+  if (!snorm)
+    v = sanitizePositive(v * exposureScale, (fl & FLAG_HDR) != 0u ? FLT_MAX : 1.0);
+  else
+  {
+    v = clamp(nanToZero(v * exposureScale), -1.0, (fl & FLAG_HDR) != 0u ? FLT_MAX : 1.0);
     v = v * 0.5 + 0.5;
+  }
   return transferForward(v);
 }
 
@@ -219,7 +271,7 @@ void warpHistory(ivec2 p, vec2 motion, out vec4 prevOutput, out vec4 prevHidden)
   }
   else
   {
-    [[unroll]] for (int k = 0; k < 16; ++k)
+    [[dont_unroll]] for (int k = 0; k < 16; ++k)
     {
       const ivec2 t = b + ivec2((k & 3) - 1, (k >> 2) - 1);
       wordsO[k] = uvec2(0u);
@@ -416,10 +468,10 @@ void main()
         const vec2 srcFloor = floor(srcF);
         const ivec2 s = clamp(ivec2(srcFloor), ivec2(0), ivec2(P.srcW, P.srcH) - 1);
 
-        const vec3 color = encodeColor(LOAD_FAST3(P.color, colorTex, s.y, s.x), exposureScale);
-        const vec3 alb   = encodeAlbedo(LOAD_FAST3(P.albedo, albedoTex, s.y, s.x));
-        const vec3 spec  = encodeAlbedo(LOAD_FAST3(P.specularAlbedo, specularAlbedoTex, s.y, s.x));
-        const vec3 nrm   = encodeNormal(LOAD_FAST3(P.normal, normalTex, s.y, s.x));
+        const vec3 color = encodeColor(LOAD_SPEC3(P.color, colorTex, s.y, s.x), exposureScale);
+        const vec3 alb   = encodeAlbedo(LOAD_SPEC3(P.albedo, albedoTex, s.y, s.x));
+        const vec3 spec  = encodeAlbedo(LOAD_SPEC3(P.specularAlbedo, specularAlbedoTex, s.y, s.x));
+        const vec3 nrm   = encodeNormal(LOAD_SPEC3(P.normal, normalTex, s.y, s.x));
         [[unroll]] for (int c = 0; c < 3; ++c)
         {
           x[c]     = color[c];
@@ -427,7 +479,7 @@ void main()
           x[6 + c] = spec[c];
           x[9 + c] = nrm[c];
         }
-        x[12] = clamp(nanToZero(LOAD_FAST(P.roughness, roughnessTex, s.y, s.x).x), 0.0, 1.0);
+        x[12] = clamp(nanToZero(LOAD_SPEC1(P.roughness, roughnessTex, s.y, s.x)), 0.0, 1.0);
 
         // Dilated motion, disocclusion and depth slope
         const vec4 motion = unpackHalf4(Pairs(P.motion).d[s.y * P.motionPitch + s.x]);
@@ -437,7 +489,7 @@ void main()
         x[16] = srcF.y - srcFloor.y;
 
         // Raw motion speed at output resolution
-        const vec2 rawMotion = LOAD_FAST(P.motionBack, motionBackTex, s.y, s.x).xy;
+        const vec2 rawMotion = LOAD_SPEC2(P.motionBack, motionBackTex, s.y, s.x);
         const vec2 speedXY = clamp(nanToZero(rawMotion * P.motionScale), -HLF_MAX, HLF_MAX) * P.upscale;
         const float speed = sqrt(speedXY.x * speedXY.x + speedXY.y * speedXY.y);
         x[17] = clamp(speed, 0.0, 1.0);
@@ -445,8 +497,9 @@ void main()
 
         vec4 prevOutput, prevHidden;
         warpHistory(p, motion.xy, prevOutput, prevHidden);
-        const vec3 prev = transferForward(clamp(nanToZero(toRGB(prevOutput, C) * exposureScale), 0.0,
-                                                (P.flags & FLAG_HDR) != 0u ? FLT_MAX : 1.0));
+        const uint fl = COLOR_FLAGS < 4u ? COLOR_FLAGS : P.flags;
+        const vec3 prev = transferForward(sanitizePositive(toRGB(prevOutput, C) * exposureScale,
+                                                           (fl & FLAG_HDR) != 0u ? FLT_MAX : 1.0));
         [[unroll]] for (int c = 0; c < 3; ++c)
           x[19 + c] = prev[c];
         [[unroll]] for (int c = 0; c < 4; ++c)
@@ -454,18 +507,18 @@ void main()
 
         [[unroll]] for (int c = C; c < 4; ++c)
           prevOutput[c] = 0.0; // not used
-        po = packHalf4(prevOutput);
-        Pairs(P.warpedPrevHidden).d[p.y * P.warpedPitch + p.x] = packHalf4(prevHidden);
+        po = packH4(prevOutput);
+        Pairs(P.warpedPrevHidden).d[p.y * P.warpedPitch + p.x] = packH4(prevHidden);
       }
       else
       {
         const ivec2 s = t + ivec2(P.wSrcBegin, P.hSrcBegin);
-        const vec3 color = encodeColor(LOAD_FAST3(P.color, colorTex, s.y, s.x), exposureScale);
+        const vec3 color = encodeColor(LOAD_SPEC3(P.color, colorTex, s.y, s.x), exposureScale);
         vec3 alb = vec3(0.0), nrm = vec3(0.0);
         if (P.albedo.flags != 0u)
-          alb = encodeAlbedo(LOAD_FAST3(P.albedo, albedoTex, s.y, s.x));
+          alb = encodeAlbedo(LOAD_SPEC3(P.albedo, albedoTex, s.y, s.x));
         if (P.normal.flags != 0u)
-          nrm = encodeNormal(LOAD_FAST3(P.normal, normalTex, s.y, s.x));
+          nrm = encodeNormal(LOAD_SPEC3(P.normal, normalTex, s.y, s.x));
         [[unroll]] for (int c = 0; c < 3; ++c)
         {
           x[c]     = color[c];
@@ -508,7 +561,7 @@ void main()
   [[unroll]] for (int o = 0; o < MC / 4; ++o)
   {
     vec4 sum = W[BIAS_A + o];
-    [[unroll]] for (int i = 0; i < IC; ++i)
+    [[unroll]] for (int i = 0; i < ACTUAL_IC; ++i)
       sum = fma(vec4(x[i]), W[o * IC + i], sum);
     sum = max(sum, 0.0);
     mid[o * 4]     = sum.x;

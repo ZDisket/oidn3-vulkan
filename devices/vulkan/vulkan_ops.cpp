@@ -95,10 +95,18 @@ OIDN_NAMESPACE_BEGIN
     tileW = isCoopMat ? 16 : 8;
 
     // Size of the source with its halo and of the outputs of the convolutions of a tile (see the shaders)
-    const auto getSharedByteSize = [&](int tileH)
+    const auto getSharedByteSize = [&](int h, bool direct = false, bool fused = false)
     {
-      const int pixels = tileH * tileW;
-      return size_t(max(max((tileH + 2) * (tileW + 2) * IC, pixels * EC), pixels * FC) + pixels * max(OC, FC));
+      // Direct kernels pad each pixel by 16 bytes to spread the matrix rows across memory banks.
+      // The ten-row variant keeps the spatial result unpadded to fit in 48 KiB.
+      const size_t pixels = h * tileW;
+      const size_t padA = direct ? 16 : 0;
+      const size_t padB = direct && h != 10 ? 16 : 0;
+      const size_t input = (h + 2) * (tileW + 2) * (IC + padA);
+      const size_t a = max(max(input, pixels * (EC + padA)), pixels * FC);
+      const size_t b = pixels * max(OC + padB, size_t(FC));
+      // Fused color cache and levels 0 and 1 reuse localA after the feature convolution.
+      return max(a, fused ? size_t(1536 * 8) : size_t(0)) + b;
     };
 
     pipelineDesc.paramsByteSize = sizeof(ConvBlockParams);
@@ -144,7 +152,7 @@ OIDN_NAMESPACE_BEGIN
         // The highest tiles are faster only with pooling: the others are of the decoder, whose sources have more
         // channels. All heights are even, as pooling needs.
         const VulkanCoopMatDirectShader& variant = vkshaders::convBlockCoopMatDirect[i];
-        if (getSharedByteSize(variant.tileH) > limits.maxComputeSharedMemorySize ||
+        if (getSharedByteSize(variant.tileH, true) > limits.maxComputeSharedMemorySize ||
             numSubgroups * variant.parts * config.subgroupSize > maxGroupSize ||
             (!pool && variant.tileH > 6))
           continue;
@@ -208,6 +216,9 @@ OIDN_NAMESPACE_BEGIN
       pipelineDesc.constants.push_back(uint32_t(windowH));
     }
 
+    fitsPyramid = isDirect && tileH == 6 && tileW == 16 &&
+                  pipelineDesc.constants[0] >= uint32_t(tileH * 2 * tileW) &&
+                  getSharedByteSize(tileH, true, true) <= limits.maxComputeSharedMemorySize;
     pipeline = engine->getPipeline(pipelineDesc);
   }
 
@@ -360,6 +371,13 @@ OIDN_NAMESPACE_BEGIN
 
   void VulkanConvBlock::submitKernels(const Ref<CancellationToken>& ct)
   {
+    if (!fusedWithPyramid)
+      submitBlock(pipeline, 0, nullptr);
+  }
+
+  void VulkanConvBlock::submitBlock(const VulkanPipeline* pipeline, VulkanPtr pyramidParams,
+                                     const Image* color)
+  {
     if (!src || !constsBuffer || (hasUpSrc() && !upSrc) || (hasDst() && !dst) ||
         (hasFeConv() && !feConvDst) || (hasFeConvSplit() && !feConvDstB))
       throw std::logic_error("convolution block argument not set");
@@ -369,7 +387,7 @@ OIDN_NAMESPACE_BEGIN
     params.upSrc      = toVulkanPtr(upSrc);
     params.dst        = toVulkanPtr(dst);
     params.featA      = toVulkanPtr(feConvDst);
-    params.featB      = toVulkanPtr(feConvDstB);
+    params.featB      = fusedWithPyramid ? pyramidParams : toVulkanPtr(feConvDstB);
     // In the order of finalize()
     params.spatWeight = toVulkanPtr(weightsBuffer);
     params.expdWeight = params.spatWeight + spatConvDesc.weightDesc.getByteSize();
@@ -380,7 +398,7 @@ OIDN_NAMESPACE_BEGIN
     params.W          = spatConvDesc.srcDesc.getW();
     params.resScale   = isDirect ? projConvResScale / 256.f : projConvResScale;
 
-    engine->submitKernel(pipeline, &params, ceil_div(params.W, tileW), ceil_div(params.H, tileH));
+    engine->submitKernel(pipeline, &params, ceil_div(params.W, tileW), ceil_div(params.H, tileH), {color});
   }
 
   // -----------------------------------------------------------------------------------------------
@@ -516,9 +534,67 @@ OIDN_NAMESPACE_BEGIN
     uniformBuffer->write(inputEmbedWeightsOffset, byteSize, weights.data());
   }
 
+  namespace
+  {
+    uint32_t getBufferImageMisalign(const Image* img)
+    {
+      const VulkanImage vi = VulkanEngine::toVulkanImage(img);
+      return (vi.ptr[0] | vi.byteOffset | vi.hByteStride | vi.wByteStride) & 15u;
+    }
+
+    // Matches the specializations of input_embed and the fused pyramid. A Float3 image
+    // can end immediately after the third word, even with a 16-byte pixel stride.
+    enum ColorFormat : uint32_t { Generic, HalfAligned, Float3, Float4Aligned };
+
+    ColorFormat getColorFormat(const Image* image)
+    {
+      if (!image || !*image || image->isTexture() || image->getC() < 3)
+        return Generic;
+
+      const uint32_t misalign = getBufferImageMisalign(image);
+      if (image->getDataType() == DataType::Float16 && (misalign & 7u) == 0)
+        return HalfAligned;
+      if (image->getDataType() == DataType::Float32)
+      {
+        if (image->getC() == 3)
+          return Float3;
+        if (misalign == 0)
+          return Float4Aligned;
+      }
+      return Generic;
+    }
+  }
+
   VulkanPipelineDesc VulkanInputEmbed::getPipelineDesc() const
   {
     const Image* mainSrc = getMainSrc();
+    ColorFormat format = getColorFormat(mainSrc);
+    if (format != Generic)
+    {
+      // The embedding reads only RGB, so Float3 loads work for both float formats here.
+      const Image* inputs[] = {(temporal || color) ? albedo.get() : nullptr,
+                               (temporal || color) ? normal.get() : nullptr,
+                               temporal ? specularAlbedo.get() : nullptr,
+                               temporal ? motionBack.get() : nullptr};
+      for (const Image* image : inputs)
+      {
+        if (!image || !*image)
+          continue;
+        const ColorFormat other = getColorFormat(image);
+        if (format == other)
+          continue;
+        if ((format == Float3 && other == Float4Aligned) || (format == Float4Aligned && other == Float3))
+          format = Float3;
+        else
+        {
+          format = Generic;
+          break;
+        }
+      }
+      if (temporal && roughness && roughness->getDataType() != mainSrc->getDataType())
+        format = Generic;
+    }
+
     VulkanPipelineDesc pipelineDesc;
     if (isFloat16)
     {
@@ -533,9 +609,17 @@ OIDN_NAMESPACE_BEGIN
       pipelineDesc.shader       = mainSrc->isTexture() ? &vkshaders::inputEmbedTexture : &vkshaders::inputEmbed;
     pipelineDesc.numTextures    = mainSrc->isTexture() ? 7 : 0;
     pipelineDesc.hasUniformBuffer = true;
-    pipelineDesc.constants      = {uint32_t(weightADesc.getPaddedI()), uint32_t(weightADesc.getO()),
-                                   uint32_t(weightBDesc.getO()), uint32_t(temporal ? mainC : 3),
-                                   uint32_t(temporal), uint32_t(tileW), uint32_t(tileH), uint32_t(tileW * tileH)};
+
+    const uint32_t flags = uint32_t((hdr ? 1 : 0) | (snorm ? 2 : 0));
+    const uint32_t hasExp = exposure && *exposure ? 1u : 0u;
+    pipelineDesc.constants =
+    {
+      uint32_t(weightADesc.getPaddedI()), uint32_t(weightADesc.getO()),
+      uint32_t(weightBDesc.getO()), uint32_t(temporal ? mainC : 3),
+      uint32_t(temporal), uint32_t(tileW), uint32_t(tileH), uint32_t(tileW * tileH),
+      uint32_t(transferFunc->getType()), flags, hasExp, uint32_t(engine->hasFastPackHalf()),
+      uint32_t(format), uint32_t(weightADesc.getI())
+    };
     return pipelineDesc;
   }
 
@@ -634,6 +718,14 @@ OIDN_NAMESPACE_BEGIN
       uint32_t tileSize;
     };
     static_assert(sizeof(InputPyramidParams) == 128, "unexpected size of kernel parameters");
+
+    struct CoarsePyrParams
+    {
+      VulkanPtr pyramid[5];
+      uint32_t imageSize;
+      uint32_t tileSize;
+    };
+    static_assert(sizeof(CoarsePyrParams) == 48, "unexpected size of CoarsePyrParams");
   }
 
   VulkanInputPyramid::VulkanInputPyramid(VulkanEngine* engine, const InputPyramidDesc& desc)
@@ -657,19 +749,63 @@ OIDN_NAMESPACE_BEGIN
       throw std::invalid_argument("unsupported input pyramid features");
   }
 
+  bool VulkanInputPyramid::tryFuse(const Ref<Op>& producer)
+  {
+    using Features = KPUNetFeatures<true, 3>;
+    auto block = dynamicRefCast<VulkanConvBlock>(producer);
+    if (!temporal || !block || !block->fitsPyramid || !block->hasFeConvSplit() ||
+        !block->hasExpdConv() || block->hasProjConv() ||
+        block->feConvSplitA != Features::A || block->feConvSplitB != Features::B ||
+        block->getFeConvDstBDesc() != featuresDesc)
+      return false;
+
+    decoder = block;
+    decoder->fusedWithPyramid = true;
+    return true;
+  }
+
   void VulkanInputPyramid::finalize()
   {
+    if (decoder)
+    {
+      paramsBuffer = engine->newBuffer(sizeof(InputPyramidParams), Storage::Device);
+      coarsePipeline = engine->getPipeline(getCoarsePipelineDesc());
+    }
     engine->getPipeline(getPipelineDesc());
   }
 
   VulkanPipelineDesc VulkanInputPyramid::getPipelineDesc() const
   {
-    VulkanPipelineDesc pipelineDesc;
-    pipelineDesc.shader         = color->isTexture() ? &vkshaders::inputPyramidTexture : &vkshaders::inputPyramid;
-    pipelineDesc.numTextures    = color->isTexture() ? 1 : 0;
-    pipelineDesc.paramsByteSize = sizeof(InputPyramidParams);
-    pipelineDesc.constants      = {uint32_t(pyramidDesc[0].getC()), uint32_t(temporal)};
-    return pipelineDesc;
+    const bool texture = color->isTexture();
+    const uint32_t channels = uint32_t(pyramidDesc[0].getC());
+    const uint32_t fastPack = uint32_t(engine->hasFastPackHalf());
+    VulkanPipelineDesc desc;
+    if (decoder)
+    {
+      desc = decoder->pipelineDesc;
+      desc.shader = texture ? &vkshaders::convBlockCoopMatDirectH6P2PyrTexture
+                            : &vkshaders::convBlockCoopMatDirectH6P2Pyr;
+      desc.constants.push_back(channels);
+      desc.constants.push_back(fastPack);
+      desc.constants.push_back(getColorFormat(color.get()));
+    }
+    else
+    {
+      desc.shader         = texture ? &vkshaders::inputPyramidTexture : &vkshaders::inputPyramid;
+      desc.paramsByteSize = sizeof(InputPyramidParams);
+      desc.constants      = {channels, uint32_t(temporal), fastPack};
+    }
+    desc.numTextures = texture ? 1 : 0;
+    return desc;
+  }
+
+  VulkanPipelineDesc VulkanInputPyramid::getCoarsePipelineDesc() const
+  {
+    VulkanPipelineDesc desc;
+    desc.shader         = &vkshaders::inputPyramidCoarse;
+    desc.paramsByteSize = sizeof(CoarsePyrParams);
+    desc.constants      = {uint32_t(pyramidDesc[0].getC()), uint32_t(engine->hasFastPackHalf())};
+    return desc;
   }
 
   void VulkanInputPyramid::submitKernels(const Ref<CancellationToken>& ct)
@@ -677,7 +813,6 @@ OIDN_NAMESPACE_BEGIN
     check();
 
     const int H = pyramidDesc[0].getH(), W = pyramidDesc[0].getW();
-
     InputPyramidParams params{};
     params.color = VulkanEngine::toVulkanImage(color.get());
     for (int i = 0; i < 5; ++i)
@@ -698,7 +833,22 @@ OIDN_NAMESPACE_BEGIN
       params.accumScale       = accumScale;
     }
 
-    engine->submitKernel(engine->getPipeline(getPipelineDesc()), &params, W / 32, H / 16, {color.get()});
+    const VulkanPipeline* pipeline = engine->getPipeline(getPipelineDesc());
+    if (decoder)
+    {
+      const auto* buffer = static_cast<const VulkanBuffer*>(paramsBuffer.get());
+      engine->submitUpdate(buffer->getHandle(), buffer->getHandleByteOffset(), &params, sizeof(params));
+      decoder->submitBlock(pipeline, toVulkanPtr(paramsBuffer), color.get());
+
+      CoarsePyrParams coarse{};
+      for (int i = 0; i < 5; ++i)
+        coarse.pyramid[i] = params.pyramid[i];
+      coarse.imageSize = params.imageSize;
+      coarse.tileSize  = params.tileSize;
+      engine->submitKernel(coarsePipeline, &coarse, W / 32, H / 16);
+    }
+    else
+      engine->submitKernel(pipeline, &params, W / 32, H / 16, {color.get()});
   }
 
   // -----------------------------------------------------------------------------------------------
@@ -749,13 +899,35 @@ OIDN_NAMESPACE_BEGIN
     const bool toImage   = variant == OutputFilterVariant::Finest;
     const bool toTexture = toImage && dstImage->isTexture();
 
+    uint32_t dstFormat = 0;
+    if (toImage && !toTexture)
+    {
+      const uint32_t mis = getBufferImageMisalign(dstImage.get());
+      const int ch = dstImage->getC();
+      if (dstImage->getDataType() == DataType::Float16)
+      {
+        if (ch == 4 && (mis & 7u) == 0u)
+          dstFormat = 1u;
+        else if (ch == 3 && (mis & 3u) == 0u && dstImage->getDesc().wByteStride >= 8u)
+          dstFormat = 2u;
+      }
+      else if (dstImage->getDataType() == DataType::Float32)
+      {
+        if (ch == 4 && (mis & 15u) == 0u)
+          dstFormat = 3u;
+        else if (ch == 3 && (mis & 3u) == 0u)
+          dstFormat = 4u;
+      }
+    }
+
     VulkanPipelineDesc pipelineDesc;
     pipelineDesc.shader         = toTexture ? &vkshaders::outputFilterTexture : &vkshaders::outputFilter;
     pipelineDesc.numTextures    = toTexture ? 1 : 0;
     pipelineDesc.paramsByteSize = sizeof(OutputFilterParams);
     pipelineDesc.constants      = {uint32_t(filterK), uint32_t(fineDesc.getC()), uint32_t(blend),
                                    uint32_t(toImage), uint32_t(storeHistory),
-                                   uint32_t(featuresDesc.getPaddedC() / 4)};
+                                   uint32_t(featuresDesc.getPaddedC() / 4),
+                                   uint32_t(engine->hasFastPackHalf()), dstFormat};
     if (toTexture)
       pipelineDesc.storageFormat = static_cast<const VulkanTexture*>(dstImage->getTexture())->getFormat();
     return pipelineDesc;
@@ -845,7 +1017,7 @@ OIDN_NAMESPACE_BEGIN
     pipelineDesc.shader         = depth->isTexture() ? &vkshaders::disocclusionTexture : &vkshaders::disocclusion;
     pipelineDesc.numTextures    = depth->isTexture() ? 2 : 0;
     pipelineDesc.paramsByteSize = sizeof(DisocclusionParams);
-    pipelineDesc.constants      = {uint32_t(hwDepth)};
+    pipelineDesc.constants      = {uint32_t(hwDepth), uint32_t(engine->hasFastPackHalf())};
     return pipelineDesc;
   }
 

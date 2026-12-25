@@ -10,6 +10,56 @@ The measurements are kept so that nobody repeats the failed attempts. RTX 5090, 
 | Integer dot products | 11.0 -> 5.2 | 41.8 -> 18.9 |
 | FP32, before: 32-bit integers | 19.9 -> 10.0 | 68.5 -> 38.2 |
 
+## Temporal reconstruction and direct matrices
+
+On the RTX 5090 with Linux driver 580.178.04, six alternating rounds of `oidnBenchmark` gave these
+median GPU times in ms per image. Both builds used FP16 input, full autoexposure and the same weights.
+The baseline is dc2c649. The dimensions are those of the output.
+
+| Filter | Before | After | Time saved |
+|---|---:|---:|---:|
+| Temporal 1280x720 2x | 0.651 | 0.628 | 3.5% |
+| Temporal 1920x1080 2x | 1.252 | 1.195 | 4.6% |
+| Temporal 2560x1440 2x | 2.077 | 1.973 | 5.0% |
+| Temporal 3840x2160 2x | 4.565 | 4.241 | 7.1% |
+| Temporal 1920x1080 1x | 1.315 | 1.244 | 5.4% |
+| Spatial 1920x1080 | 1.203 | 1.189 | 1.2% |
+
+A separate six-round comparison with FP32 input gave 1.376 to 1.302 ms at 1080p 2x and 5.130 to
+4.735 ms at 4K 2x. Eleven cases per path were bit-identical to the corresponding baseline with
+direct matrices (FP32 and FP16 input), generic matrices and integer dot products. The cases included
+odd sizes, temporal factors of 1, 1.5, 2 and 3, and sequences of up to 12 frames.
+
+- Combining the last decoder block with the fine levels of the temporal pyramid saves the round trip
+  of the second group of features. The coarser levels run separately. The graph keeps decoder inputs
+  live while the fused operation writes its results. The benchmark reported 230 to 247 MB at 1080p
+  and 915 to 982 MB at 4K. Cold runs of two iterations took about 1.0 s in either build.
+- Padding pixels in shared memory by 16 bytes spreads accesses across banks. The ten-row kernel
+  only pads the first array. It uses 48,640 bytes of a 49,152 byte budget. The host checks the
+  padded size for each candidate, including the temporary storage of the fused kernel.
+- Other savings came from specializing common image formats and transfer functions, checking the
+  rounding of hardware half conversion once on the device, skipping padded input channels and unused
+  loads, and caching the fine temporal output filter's source in shared memory.
+
+### Experiments that did not help
+
+These results are for the 5090. The tile sizes still need measurements on other GPUs.
+
+- Eight-row decoder tiles took 12 to 13% longer. Starting ten-row tiles with the corrections cost
+  10 to 13%, or 14 to 17% with a two-row pipeline. Six-row encoder tiles cost 4 to 5%.
+  Splitting the expansion differently cost 10 to 26% and splitting rows between subgroups cost 1 to 18%.
+  Reducing the threshold from 480 tiles to 340 cost 1.2% at 1080p and 0.4% at 4K.
+- For input embedding, larger tiles, caching the source, fusing the two convolutions, warping by rows,
+  padding either shared array and wider stores gave no consistent gain. Changing which arrays were
+  padded in the six- and ten-row convolutions also failed to improve both resolutions.
+- FP16 arithmetic in the output filter and rolling the cold loops of the fused pyramid broke even.
+  Overlapping exposure with disocclusion and omitting some barriers together saved only 0.004 and
+  0.009 ms at 1080p and 4K. The extra state was unnecessary.
+- With approximate arithmetic, SNORM history was slower and incorrect. Five-tap warping lowered
+  agreement to about 55 to 60 dB. RGB9E5 made the image 0.3% brighter without saving time.
+  Saturated addition with `packUnorm4x8` lost half the gain of faster requantization. Sampling
+  alternate rows for exposure failed the exposure tests and gave no measurable benefit.
+
 ## What helped
 
 - **Loading the matrices costs more than multiplying them.** So every matrix of activations is now

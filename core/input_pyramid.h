@@ -39,6 +39,9 @@ OIDN_NAMESPACE_BEGIN
     TensorDesc getPyramidDesc(int level) const { return pyramidDesc[level]; }
     Ref<Tensor> getPyramid(int level) const { return pyramid[level]; }
 
+    // Called only for an immediately preceding producer of the temporal features.
+    virtual bool tryFuse(const Ref<Op>&) { return false; }
+
     void setColor(const Ref<Image>& color);
     void setPyramid(int level, const Ref<Tensor>& tensor);
     void setFeatures(const Ref<Tensor>& features); // temporal: group B features of dec0

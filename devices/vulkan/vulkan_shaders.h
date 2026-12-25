@@ -43,12 +43,13 @@ OIDN_NAMESPACE_BEGIN
     extern const int numConvBlockCoopMat;
     extern const VulkanCoopMatDirectShader convBlockCoopMatDirect[]; // in the order of preference
     extern const int numConvBlockCoopMatDirect;
+    extern const VulkanShader convBlockCoopMatDirectH6P2Pyr, convBlockCoopMatDirectH6P2PyrTexture;
     extern const VulkanShader coopmatProbe, coopmatProbeFloat16;
     extern const VulkanShader disocclusion, disocclusionTexture;
     extern const VulkanShader imageCopy;
     extern const VulkanShader inputEmbed, inputEmbedTexture;
     extern const VulkanShader inputEmbedFloat16, inputEmbedFloat16Texture;
-    extern const VulkanShader inputPyramid, inputPyramidTexture;
+    extern const VulkanShader inputPyramid, inputPyramidTexture, inputPyramidCoarse;
     extern const VulkanShader outputFilter, outputFilterTexture;
   }
 

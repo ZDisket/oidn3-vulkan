@@ -6,11 +6,12 @@
 
 #version 460
 #extension GL_GOOGLE_include_directive : require
-#include "common.glsl"
+#include "common_fast.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in; // one pixel per invocation
 
 layout(constant_id = 0) const bool HW_DEPTH = false;
+layout(constant_id = 1) const bool FAST_PACK_HALF = false;
 
 layout(push_constant, std430) uniform Params
 {
@@ -35,7 +36,7 @@ layout(push_constant, std430) uniform Params
 // Returns the linear depth, with non-positive, NaN, and infinite values replaced by FLT_MAX (sky)
 float loadDepth(int h, int w)
 {
-  float v = LOAD_IMAGE(P.depth, depthTex, h, w).x;
+  float v = LOAD_FAST(P.depth, depthTex, h, w).x;
   if (isNaN(v))
     return FLT_MAX;
   if (HW_DEPTH)
@@ -51,7 +52,7 @@ float loadDepth(int h, int w)
 // Returns the scaled 2D motion, where NaN products mean no motion, and the depth delta
 vec3 loadMotion(int h, int w)
 {
-  const vec3 v = LOAD_IMAGE(P.motionBack, motionTex, h, w).xyz;
+  const vec3 v = LOAD_FAST(P.motionBack, motionTex, h, w).xyz;
   return vec3(clamp(nanToZero(v.xy * P.motionScale), -HLF_MAX, HLF_MAX),
               clamp(nanToZero(v.z), -FLT_MAX, FLT_MAX));
 }
@@ -130,7 +131,8 @@ void main()
   }
   disocc = max(disocc, 0.0);
 
-  const uvec2 v = packHalf4(vec4(m, disocc, depthSlope));
+  const vec4 packed = vec4(m, disocc, depthSlope);
+  const uvec2 v = FAST_PACK_HALF ? uvec2(packHalf2x16(packed.xy), packHalf2x16(packed.zw)) : packHalf4(packed);
   const int i = h * P.pitch + w;
   P.dilatedMotionDisoccSlope.d[2 * i]     = v.x;
   P.dilatedMotionDisoccSlope.d[2 * i + 1] = v.y;

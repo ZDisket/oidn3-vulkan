@@ -25,6 +25,9 @@ OIDN_NAMESPACE_BEGIN
     void submitKernels(const Ref<CancellationToken>& ct) override;
 
   private:
+    friend class VulkanInputPyramid;
+    void submitBlock(const VulkanPipeline* pipeline, VulkanPtr pyramidParams, const Image* color);
+
     // Appends the constants of a convolution, and the rearranged weights
     void appendConv(std::vector<uint32_t>& consts, std::vector<int8_t>& weights, const ConvParams& conv,
                     const ConvDesc& desc, float maxOutput, float maxResidual = 0.f);
@@ -35,6 +38,8 @@ OIDN_NAMESPACE_BEGIN
     bool isCoopMat = false;
     bool isDirect = false; // whether the kernel accesses the elements of the matrices (see coopmat_direct.glsl)
     bool hasFloatSums = false; // whether the weights allow the faster conversion of the sums (see appendConv())
+    bool fusedWithPyramid = false;
+    bool fitsPyramid = false;
     VulkanPipelineDesc pipelineDesc;
     Ref<Buffer> constsBuffer;  // scales, biases and corrections of the convolutions
     Ref<Buffer> weightsBuffer; // rearranged weights of the convolutions
@@ -65,13 +70,19 @@ OIDN_NAMESPACE_BEGIN
     VulkanInputPyramid(VulkanEngine* engine, const InputPyramidDesc& desc);
 
     Engine* getEngine() const override { return engine; }
+    bool tryFuse(const Ref<Op>& producer) override;
     void finalize() override;
     void submitKernels(const Ref<CancellationToken>& ct) override;
 
   private:
     VulkanPipelineDesc getPipelineDesc() const;
 
+    VulkanPipelineDesc getCoarsePipelineDesc() const;
+
     VulkanEngine* engine;
+    Ref<VulkanConvBlock> decoder;
+    Ref<Buffer> paramsBuffer;
+    const VulkanPipeline* coarsePipeline = nullptr;
   };
 
   class VulkanOutputFilter final : public OutputFilter

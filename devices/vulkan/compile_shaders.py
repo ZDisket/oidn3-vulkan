@@ -32,6 +32,10 @@ KERNELS = [
   (f'convBlockCoopMatDirectH{H}P{P}', 'conv_block_coopmat_direct', ['COOPMAT_DIRECT', f'TILE_H={H}', f'PARTS={P}'])
   for H, P in ((10, 2), (6, 2), (4, 1), (2, 2))
 ] + [
+  ('convBlockCoopMatDirectH6P2Pyr' + ('Texture' if texture else ''), 'conv_block_coopmat_direct',
+   ['COOPMAT_DIRECT', 'TILE_H=6', 'PARTS=2', 'FUSED_PYR'] + (['TEXTURE'] if texture else []))
+  for texture in (False, True)
+] + [
   ('coopmatProbe',            'coopmat_probe',       []),
   ('coopmatProbeFloat16',     'coopmat_probe',       ['FLOAT16']),
   ('disocclusion',            'disocclusion',        []),
@@ -43,6 +47,7 @@ KERNELS = [
   ('inputEmbedFloat16Texture', 'input_embed',        ['COOPMAT_DIRECT', 'FLOAT16', 'TEXTURE']),
   ('inputPyramid',            'input_pyramid',       []),
   ('inputPyramidTexture',     'input_pyramid',       ['TEXTURE']),
+  ('inputPyramidCoarse',      'input_pyramid_coarse',[]),
   ('outputFilter',            'output_filter',       []),
   ('outputFilterTexture',     'output_filter',       ['TEXTURE']),
 ]
@@ -124,7 +129,7 @@ def generate_direct_conv(tile_h, parts):
   corr = 'false' if init_corr else 'true' # whether to add them after the products
   macros = ''
   for name, kernel, unroll in (('CONV1', 1, tile_h >= 6), ('PROJ', 1, tile_h > 6), ('CONV3', 3, False)):
-    lines = [f'#define DEFINE_{name}(NAME, CONV, KERNEL, INC, OUTC, WEIGHT, SRC, X, Y, W)',
+    lines = [f'#define DEFINE_{name}(NAME, CONV, KERNEL, INC, OUTC, WEIGHT, SRC, PAD_SRC, X, Y, W)',
              'void NAME()', '{',
              f'const int BLOCKS = ((OUTC) + 31) / 32, NUM_PARTS = {parts} * BLOCKS, STEPS = {kernel} * ((INC) / 32);',
              'const int first = int(gl_WorkGroupID.x * 5 + gl_WorkGroupID.y * 7) % STEPS;']
@@ -148,7 +153,8 @@ def generate_direct_conv(tile_h, parts):
         lines += [' '.join(f'accum{y}_{n}[{e}] = corr[{e % 4}];' for e in range(8)) for y in range(rows)] + ['}']
     # Loads the activations of a step, a matrix for each row
     load_rows = lambda step: [f'{{ const int k = ({step}) % {kernel}, ib = ({step}) / {kernel}, x = 0, y = {y}; ' +
-                              f'coopMatLoad(nextRow{y}, SRC, pairIndex(X, Y, ib, W, INC), 4u, ' +
+                              f'coopMatLoad(nextRow{y}, SRC, pairIndex(X, Y, ib, W, INC, PAD_SRC), ' +
+                              'pixelStride(INC, PAD_SRC), ' +
                               'gl_CooperativeMatrixLayoutRowMajor); }' for y in range(rows + kernel - 1)]
     lines += [f'ActMat nextRow{y};' for y in range(rows + kernel - 1)] + load_rows('first')
     lines += [f'[[{"unroll" if unroll else "dont_unroll"}]] for (int i = 0; i < STEPS; ++i)', '{',
@@ -158,14 +164,21 @@ def generate_direct_conv(tile_h, parts):
       lines += [f'WeightMat b{ky}_{n};', f'SET_WEIGHTS(b{ky}_{n}, next{ky}_{n})']
     lines += ['const int nextPart = i + 1 < STEPS ? part : part + NUM_SUBGROUPS;',
               f'const int nextOb = nextPart / {parts} % BLOCKS;']
-    lines += load('nextOb', 'nextPart', 'nextStep')
+    # Only unrolled pointwise convolutions can skip the last prefetch without a branch.
+    prefetch = load('nextOb', 'nextPart', 'nextStep')
+    if unroll:
+      prefetch = ['if (i + 1 < STEPS || NUM_PARTS > NUM_SUBGROUPS) {'] + prefetch + ['}']
+    lines += prefetch
     for y in range(rows + kernel - 1):
       lines += ['{', f'ActMat a = nextRow{y};']
       for ky in range(kernel):
         if 0 <= y - ky < rows:
           lines += [f'accum{y - ky}_{n} = coopMatMulAdd(a, b{ky}_{n}, accum{y - ky}_{n});' for n in range(halves)]
       lines += ['}']
-    lines += load_rows('nextStep') + ['}']
+    prefetch = load_rows('nextStep')
+    if unroll:
+      prefetch = ['if (i + 1 < STEPS) {'] + prefetch + ['}']
+    lines += prefetch + ['}']
     if parts == 1:
       lines += [f'const Consts consts0 = loadConsts(CONV, c4, {corr}), consts1 = loadConsts(CONV, c4 + 4, {corr});']
       lines += [f'STORE_ACCUM(CONV, accum{y}_0, accum{y}_1, {y}, ob)' for y in range(rows)]
@@ -239,13 +252,15 @@ def main():
       for i in range(0, len(words), 10):
         out.append('  ' + ' '.join(f'0x{w:08x},' for w in words[i : i + 10]))
       out.append('};')
-      out.append(('static ' if 'TILE_H' in values else '') + f'const VulkanShader {name} = {{"{name}", {name}Code, sizeof({name}Code)}};')
+      is_table = 'TILE_H' in values and 'FUSED_PYR' not in defines
+      prefix = 'static ' if is_table else ''
+      out.append(f'{prefix}const VulkanShader {name} = {{"{name}", {name}Code, sizeof({name}Code)}};')
       out.append('')
       print(f'{name}: {len(data)} bytes')
       if 'COOPMAT' in defines:
         coopmat.append(f"  {{{values['COOPMAT_M']}, {values['COOPMAT_K']}, {values['COOPMAT_N']}, "
                        f"{values['TILE_H']}, &{name}}},")
-      if 'PARTS' in values:
+      if 'PARTS' in values and 'FUSED_PYR' not in defines:
         direct.append(f"  {{{values['TILE_H']}, {values['PARTS']}, &{name}}},")
   out += ['const VulkanCoopMatShader convBlockCoopMat[] = {'] + coopmat + ['};',
           f'const int numConvBlockCoopMat = {len(coopmat)};', '',

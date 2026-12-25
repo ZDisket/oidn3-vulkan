@@ -16,6 +16,10 @@ layout(local_size_x = 128) in;
 
 layout(constant_id = 0) const int  C = 3; // channels of the image
 layout(constant_id = 1) const bool TEMPORAL = false;
+layout(constant_id = 2) const bool FAST_PACK_HALF = false;
+
+uint packH(vec2 v) { return FAST_PACK_HALF ? packHalf2x16(v) : packHalf(v); }
+uvec2 packH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
 
 layout(push_constant, std430) uniform Params
 {
@@ -124,8 +128,8 @@ vec4[2] computePixels(ivec2 q, ivec4 cacheRect)
     const vec2 weight = 1.0 / (1.0 + exp(-vec2(logits1[0].x, logits1[1].x))) * histGate * P.accumScale;
     const vec4 h0 = sigmoid(decodeE3M4(codes[0].x));
     const vec4 h1 = sigmoid(decodeE3M4(codes[1].x));
-    const uvec2 v0 = packHalf4(fma(vec4(weight.x), unpackHalf4(prev.xy) - h0, h0));
-    const uvec2 v1 = packHalf4(fma(vec4(weight.y), unpackHalf4(prev.zw) - h1, h1));
+    const uvec2 v0 = packH4(fma(vec4(weight.x), unpackHalf4(prev.xy) - h0, h0));
+    const uvec2 v1 = packH4(fma(vec4(weight.y), unpackHalf4(prev.zw) - h1, h1));
     if (q.x < imageMax.x)
       Quads(uvec2(P.historyHidden)).d[i >> 1] = uvec4(v0, v1);
     else
@@ -192,7 +196,7 @@ void pool##L(int id, ivec2 group) \
     const int j = i + 2 * words * C; \
     const vec2 sum = vec2(poolSum(unpackHalf(SRC[i]),     unpackHalf(SRC[j])), \
                           poolSum(unpackHalf(SRC[i + C]), unpackHalf(SRC[j + C]))); \
-    const uint v = packHalf(sum * 0.25); \
+    const uint v = packH(sum * 0.25); \
     STORE; \
     P.pyramid[L].d[(c * size.y + group.y * rows + r) * (pitch >> 1) + group.x * words + x] = v; \
   } \
@@ -236,7 +240,7 @@ void main()
     }
     [[unroll]] for (int c = 0; c < C; ++c)
     {
-      const uint v = packHalf(vec2(v0[c], v1[c]));
+      const uint v = packH(vec2(v0[c], v1[c]));
       local0[i * C + c] = v;
       P.pyramid[0].d[((c * size.y + p.y) * size.x + p.x) >> 1] = v;
     }

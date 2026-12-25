@@ -159,7 +159,8 @@ OIDN_NAMESPACE_BEGIN
     // its own arena alloc with independent, consumer-inferred lifetime. Returned in input order.
     std::vector<std::shared_ptr<TensorAlloc>> addOp(const Ref<Op>& op,
                                                     const std::vector<std::shared_ptr<TensorAlloc>>& srcAllocs,
-                                                    const std::vector<TensorDesc>& dstDescs);
+                                                    const std::vector<TensorDesc>& dstDescs,
+                                                    bool fusedWithPrevious = false);
 
     // A convolution of the model: its tensors as stored in the weights, and its descriptor as the device
     // runs it, whose tensors are in the layout of the device and padded to its channel blocks. Only a

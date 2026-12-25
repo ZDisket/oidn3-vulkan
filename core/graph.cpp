@@ -192,7 +192,10 @@ OIDN_NAMESPACE_BEGIN
     std::vector<std::shared_ptr<TensorAlloc>> srcAllocs;
     if (temporal)
       srcAllocs = {featuresAlloc, warpedPrevOutputAlloc, warpedPrevHiddenAlloc};
-    auto dstAllocs = addOp(op, srcAllocs, dstDescs);
+    // Fused destinations are live during the preceding operation too. This prevents the
+    // arena from recycling its inputs for the pyramid while other workgroups still read them.
+    const bool fused = temporal && !ops.empty() && ops.back() == featuresOp && op->tryFuse(featuresOp);
+    auto dstAllocs = addOp(op, srcAllocs, dstDescs, fused);
 
     lazyInits.push_back([=]()
     {
@@ -582,9 +585,10 @@ OIDN_NAMESPACE_BEGIN
   std::vector<std::shared_ptr<Graph::TensorAlloc>> Graph::addOp(
                                         const Ref<Op>& op,
                                         const std::vector<std::shared_ptr<TensorAlloc>>& srcAllocs,
-                                        const std::vector<TensorDesc>& dstDescs)
+                                        const std::vector<TensorDesc>& dstDescs,
+                                        bool fusedWithPrevious)
   {
-    const int opID = int(ops.size());
+    const int opID = int(ops.size()) - int(fusedWithPrevious);
 
     // One arena alloc per dst tensor; each has its own consumer-inferred lifetime.
     std::vector<std::shared_ptr<TensorAlloc>> dstAllocs;

@@ -7,7 +7,7 @@
 
 OIDN_NAMESPACE_BEGIN
 
-  bool probeCoopMatDirect(VulkanEngine* engine, bool isFloat16)
+  bool probeCoopMatDirect(VulkanEngine* engine, bool isFloat16, bool* fastPackHalf)
   {
     const VulkanDevice* device = engine->getVulkanDevice();
     const int M = 16, N = 16, K = isFloat16 ? 16 : 32; // pixels, output and input channels
@@ -43,7 +43,7 @@ OIDN_NAMESPACE_BEGIN
       weightsBuffer->write(0, weights.size(), weights.data());
     Ref<Buffer> actBuffer = engine->newBuffer(act.size(), Storage::Device);
     actBuffer->write(0, act.size(), act.data());
-    std::vector<int32_t> dst(M * N);
+    std::vector<int32_t> dst(M * N + (isFloat16 ? 0 : 1));
     Ref<Buffer> dstBuffer = engine->newBuffer(dst.size() * sizeof(int32_t), Storage::Device);
 
     struct
@@ -62,6 +62,9 @@ OIDN_NAMESPACE_BEGIN
       pipelineDesc.requiredSubgroupSize = device->getCoopMatConfig().subgroupSize;
     engine->submitKernel(engine->getPipeline(pipelineDesc), &params, 1);
     dstBuffer->read(0, dst.size() * sizeof(int32_t), dst.data());
+
+    if (!isFloat16 && fastPackHalf)
+      *fastPackHalf = (dst[M * N] == 1);
 
     for (int m = 0; m < M; ++m)
       for (int o = 0; o < N; ++o)

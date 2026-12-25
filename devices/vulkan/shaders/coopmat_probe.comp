@@ -21,6 +21,24 @@ layout(push_constant, std430) uniform Params
 
 shared uvec2 localAct[16 * 4]; // as in conv_block_coopmat_direct.comp
 
+vec2 packHalfTestPair(uint id)
+{
+  // Covers RNE ties (pos/neg), subnormals, min-normal boundary, overflow, and +/-0
+  const uint a[32] = uint[32](
+    0x3f801000u, 0x3f803000u, 0x3f801001u, 0xbf801000u, 0xbf803000u, 0x38800000u, 0x387ff000u, 0x387fe000u,
+    0x33800000u, 0x33000000u, 0x33000001u, 0x33c00000u, 0x477fe000u, 0x477fef00u, 0x477ff000u, 0x501502f9u,
+    0xc77ff000u, 0x00000000u, 0x80000000u, 0x3dcccccdU, 0x3eaaaaabu, 0x42f6e979u, 0xb90150fbu, 0x44001000u,
+    0x45000800u, 0x39001000u, 0x39003000u, 0xb3000000u, 0xb3c00000u, 0x38000000u, 0x38400000u, 0x477fefffu
+  );
+  const uint b[32] = uint[32](
+    0x3f805000u, 0x3f807000u, 0xbf805000u, 0x3f001000u, 0x3f003000u, 0xb87ff000u, 0x387fc000u, 0x34000000u,
+    0x33400000u, 0xb3000001u, 0x34400000u, 0x37800000u, 0x477fe800u, 0x477ff800u, 0xc77fe000u, 0xd01502f9u,
+    0x7f800000u, 0xff800000u, 0x3a83126fu, 0xbe99999au, 0x41200000u, 0xc2c80000u, 0x358637bdu, 0x43801000u,
+    0x44801000u, 0xb9001000u, 0xb9003000u, 0x33800001u, 0x387ff800u, 0x38200000u, 0x38600000u, 0xc77fefffu
+  );
+  return vec2(uintBitsToFloat(a[id]), uintBitsToFloat(b[id]));
+}
+
 void store(int i, bool valid, ivec4 v)
 {
   const uint c = gl_SubgroupInvocationID & 3u, r = (gl_SubgroupInvocationID >> 2) + i * 8;
@@ -80,5 +98,15 @@ void main()
   }
   store(0, valid, ivec4(accum[0], accum[1], accum[2], accum[3]));
   store(1, valid, ivec4(accum[4], accum[5], accum[6], accum[7]));
+#endif
+#if !defined(FLOAT16)
+  barrier();
+  if (id == 0u) localAct[0].x = 1u;
+  barrier();
+  const vec2 tp = packHalfTestPair(id);
+  if (packHalf2x16(tp) != packHalf(tp))
+    atomicExchange(localAct[0].x, 0u);
+  barrier();
+  if (id == 0u) P.dst.d[256] = localAct[0].x;
 #endif
 }

@@ -35,7 +35,8 @@ OIDN_NAMESPACE_BEGIN
     return invocation * 8 + (row / 8 + column / 8 * 2) * 2 + row % 2;
   }
 
-  // Runs shaders/coopmat_probe.comp, and returns whether the driver has the expected layout
-  bool probeCoopMatDirect(VulkanEngine* engine, bool isFloat16);
+  // Runs shaders/coopmat_probe.comp, and returns whether the driver has the expected layout.
+  // If fastPackHalf is non-null (for Int8 probe), also reports whether packHalf2x16 matches software RNE.
+  bool probeCoopMatDirect(VulkanEngine* engine, bool isFloat16, bool* fastPackHalf = nullptr);
 
 OIDN_NAMESPACE_END

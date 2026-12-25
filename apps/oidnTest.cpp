@@ -2530,6 +2530,41 @@ TEST_CASE("image alignment", "[image_alignment]")
     REQUIRE(device.getError() == Error::None);
   }
 
+  SECTION("Float4 with scalar alignment")
+  {
+    // Large enough to exercise the fused decoder. Alpha must survive even when a vector
+    // load is impossible because the base, the pixel stride or the row stride is unaligned.
+    const int inW = 320, inH = 180;
+    auto inputs = configureFilter(device, filter, cfg, inW, inH, DataType::Float32);
+    auto output = makeImage(device, inW * cfg.upscale, inH * cfg.upscale, 4, DataType::Float32);
+    setFilterImage(filter, "output", output);
+    filter.set("exposure", 1.f);
+
+    const int layouts[][3] = {{4, 16, inW * 16}, {0, 20, inW * 20}, {0, 16, inW * 16 + 4}};
+    for (const auto& layout : layouts)
+    {
+      const int offset = layout[0], pixelStride = layout[1], rowStride = layout[2];
+      CAPTURE(offset, pixelStride, rowStride);
+      const size_t bytes = offset + inH * rowStride;
+      std::vector<float> data(bytes / sizeof(float), 0.f);
+      for (int h = 0; h < inH; ++h)
+        for (int w = 0; w < inW; ++w)
+          data[(offset + h * rowStride + w * pixelStride) / sizeof(float) + 3] = 0.75f;
+      BufferRef color = device.newBuffer(bytes);
+      color.write(0, bytes, data.data());
+      filter.setImage("color", color, Format::Float4, inW, inH, offset, pixelStride, rowStride);
+      filter.commit();
+      REQUIRE(device.getError() == Error::None);
+      filter.execute();
+      REQUIRE(device.getError() == Error::None);
+      output->toHost();
+      bool correct = true;
+      for (size_t i = 3; i < output->getSize() && correct; i += 4)
+        correct = output->get(i) == 0.75f;
+      REQUIRE(correct);
+    }
+  }
+
   SECTION("misaligned byte offset")
   {
     filter.setImage("color", buffer, Format::Float3, W, H, 2);

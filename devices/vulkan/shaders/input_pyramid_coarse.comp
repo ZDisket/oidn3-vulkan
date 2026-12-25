@@ -1,0 +1,119 @@
+// Copyright 2026 ZDisket
+// Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
+// SPDX-License-Identifier: Apache-2.0
+
+// Completes the input pyramid after dec0 has computed levels 0..2 for the interior tiles:
+// pools level 2 -> 3 -> 4 for all blocks, and for the right/bottom padding border blocks
+// replicates level 0 from the image edge and pools levels 1..4.
+
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common_fast.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 0) const int  C = 3;
+layout(constant_id = 1) const bool FAST_PACK_HALF = false;
+
+layout(push_constant, std430) uniform Params
+{
+  Words pyramid[5];
+  uint imageSize; // (imageW - 1) | ((imageH - 1) << 16)
+  uint tileSize;  // (padW / 32)  | ((padH / 32)  << 16)
+} P;
+
+ivec2 getSize(uint v) { return ivec2(v & 0xffffu, v >> 16); }
+float poolSum(vec2 a, vec2 b) { return ((a.x + a.y) + b.x) + b.y; }
+uint packH(vec2 v) { return FAST_PACK_HALF ? packHalf2x16(v) : packHalf(v); }
+
+const int BH = 16, BW = 16;
+
+shared uint local0[BH * BW * C];
+shared uint local1[(BH * BW * C) / 4];
+shared uint local2[(BH * BW * C) / 16];
+shared uint local3[(BH * BW * C) / 64];
+
+#define DEFINE_POOL(L, SRC, STORE) \
+void pool##L(int id, ivec2 group) \
+{ \
+  const int rows = BH >> L, words = BW >> L; \
+  if (id >= rows * words) \
+    return; \
+  const int r = id / words, x = id % words; \
+  const ivec2 size = getSize(P.tileSize) * 32 >> L; \
+  const int pitch = (size.x + 31) & ~31; \
+  [[unroll]] for (int c = 0; c < C; ++c) \
+  { \
+    const int i = ((2 * r) * (2 * words) + 2 * x) * C + c; \
+    const int j = i + 2 * words * C; \
+    const vec2 sum = vec2(poolSum(unpackHalf(SRC[i]),     unpackHalf(SRC[j])), \
+                          poolSum(unpackHalf(SRC[i + C]), unpackHalf(SRC[j + C]))); \
+    const uint v = packH(sum * 0.25); \
+    STORE; \
+    P.pyramid[L].d[(c * size.y + group.y * rows + r) * (pitch >> 1) + group.x * words + x] = v; \
+  } \
+}
+
+DEFINE_POOL(1, local0, local1[(r * words + x) * C + c] = v)
+DEFINE_POOL(2, local1, local2[(r * words + x) * C + c] = v)
+DEFINE_POOL(3, local2, local3[(r * words + x) * C + c] = v)
+DEFINE_POOL(4, local3, )
+
+void main()
+{
+  const int id = int(gl_LocalInvocationIndex);
+  const ivec2 group = ivec2(gl_WorkGroupID.xy);
+  const ivec2 size = getSize(P.tileSize) * 32;
+  const ivec2 imageMax = getSize(P.imageSize);
+  const ivec2 blockBegin = group * ivec2(2 * BW, BH);
+  const bool needsBorder = (blockBegin.x + 2 * BW - 1 > imageMax.x) || (blockBegin.y + BH - 1 > imageMax.y);
+
+  if (needsBorder)
+  {
+    for (int i = id; i < BH * BW; i += 64)
+    {
+      const int r = i / BW, x = i % BW;
+      const ivec2 q = blockBegin + ivec2(x * 2, r);
+      const bool inImg = (q.x <= imageMax.x && q.y <= imageMax.y);
+      const ivec2 p0 = min(q, imageMax);
+      const ivec2 p1 = min(q + ivec2(1, 0), imageMax);
+      [[unroll]] for (int c = 0; c < C; ++c)
+      {
+        uint v;
+        if (inImg)
+        {
+          v = P.pyramid[0].d[((c * size.y + q.y) * size.x + q.x) >> 1];
+        }
+        else
+        {
+          const uint w0 = P.pyramid[0].d[((c * size.y + p0.y) * size.x + p0.x) >> 1];
+          const uint w1 = P.pyramid[0].d[((c * size.y + p1.y) * size.x + p1.x) >> 1];
+          const uint h0 = (p0.x & 1) != 0 ? (w0 >> 16) : (w0 & 0xffffu);
+          const uint h1 = (p1.x & 1) != 0 ? (w1 >> 16) : (w1 & 0xffffu);
+          v = h0 | (h1 << 16);
+          P.pyramid[0].d[((c * size.y + q.y) * size.x + q.x) >> 1] = v;
+        }
+        local0[i * C + c] = v;
+      }
+    }
+    barrier();
+    pool1(id, group);
+    barrier();
+    pool2(id, group);
+  }
+  else
+  {
+    if (id < 16)
+    {
+      const int r = id >> 2, x = id & 3;
+      const ivec2 size2 = size >> 2;
+      const int pitch2 = (size2.x + 31) & ~31;
+      [[unroll]] for (int c = 0; c < C; ++c)
+        local2[id * C + c] = P.pyramid[2].d[(c * size2.y + group.y * 4 + r) * (pitch2 >> 1) + group.x * 4 + x];
+    }
+  }
+  barrier();
+  pool3(id, group);
+  barrier();
+  pool4(id, group);
+}
