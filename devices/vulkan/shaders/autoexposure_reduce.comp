@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Reductions of the autoexposure, as tree reductions over the invocations of a workgroup:
 //   - Sums the log2 of the bin luminances of a workgroup striding over the bins, and counts the bins

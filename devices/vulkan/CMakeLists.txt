@@ -1,6 +1,6 @@
 ## Copyright 2026 ZDisket
 ## Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-## SPDX-License-Identifier: Apache-2.0 AND MIT
+## SPDX-License-Identifier: Apache-2.0
 
 # The kernels are compiled in advance (see shaders/), so building needs neither a Vulkan SDK nor a
 # shader compiler. The Vulkan loader is loaded at runtime.

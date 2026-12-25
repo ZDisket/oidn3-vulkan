@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Tests the import of external memory and timeline semaphores (POSIX file descriptors), and oidn_vulkan.h.
 //

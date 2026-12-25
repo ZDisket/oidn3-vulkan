@@ -1,18 +1,14 @@
-# Licenses
+# Origin and license
 
-This repository contains work under two licenses.
+Everything in this repository is under the Apache License 2.0 ([LICENSE.txt](LICENSE.txt)), except third-party code under the
+licenses named in its files and in `third-party-programs*.txt`.
 
-**Intel Open Image Denoise: Apache License 2.0** ([LICENSE.txt](LICENSE.txt)). This is most of the repository, including
-the network weights in `weights/`. It was imported from https://github.com/RenderKit/oidn, branch `oidn3`, commit `b5a6e46`,
-in the first commit.
-
-**The Vulkan additions: MIT** ([LICENSE-MIT](LICENSE-MIT)). The files in `devices/vulkan/`,
-`include/OpenImageDenoise/oidn_vulkan.h`, `README.md`, `doc/vulkan.md` and `doc/vulkan-performance.md` are new. The backend and
-its shaders implement the same operations as Intel's SYCL backend and use its interfaces, so parts of them derive from Intel's
-code and stay under Apache 2.0 too. Their headers therefore say `Apache-2.0 AND MIT`: follow both licenses when you use them.
-
-`external/vulkan/` contains the Vulkan headers of the Khronos Group, under the licenses named in the files.
-Other third-party code is listed in `third-party-programs*.txt`.
+- **Intel Open Image Denoise**, Copyright Intel Corporation, is most of the repository, including the network weights in `weights/`. It was
+  imported from https://github.com/RenderKit/oidn, branch `oidn3`, commit `b5a6e46`, in the first commit.
+- **The Vulkan additions**, Copyright 2026 ZDisket: `devices/vulkan/`, `include/OpenImageDenoise/oidn_vulkan.h`, `README.md`,
+  `doc/vulkan.md` and `doc/vulkan-performance.md`. The backend and its shaders implement the same operations as Intel's SYCL backend and
+  use its interfaces, so parts of them derive from Intel's code.
+- `external/vulkan/` contains the Vulkan headers of the Khronos Group.
 
 ## Changes to Intel's files
 
@@ -25,4 +21,4 @@ Other third-party code is listed in `third-party-programs*.txt`.
 - added `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza`, which is derived from Intel's weights (Apache 2.0)
 - left out: `.github`; the submodule `weights` was replaced by its files
 
-The second commit shows all of these changes.
+The second commit shows these changes.

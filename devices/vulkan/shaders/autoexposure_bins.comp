@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Averages the luminance of the pixels of a bin of the image (see core/autoexposure.h). A bin has up to
 // 16x16 pixels. An invocation sums rows of bins, whose pixels it loads at once instead of waiting for each

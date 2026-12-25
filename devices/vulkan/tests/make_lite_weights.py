@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 ## Copyright 2026 ZDisket
 ## Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-## SPDX-License-Identifier: Apache-2.0 AND MIT
+## SPDX-License-Identifier: Apache-2.0
 
 # Makes a smaller and faster version of the weights of the temporal filter, without training: removes the least
 # important channels of the expansions (the 1x1 convolutions in the blocks of the U-Net), and refits the weights of

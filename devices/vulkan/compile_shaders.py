@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 ## Copyright 2026 ZDisket
 ## Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-## SPDX-License-Identifier: Apache-2.0 AND MIT
+## SPDX-License-Identifier: Apache-2.0
 
 # Compiles the GLSL kernels in shaders/ to the SPIR-V embedded in the library (vulkan_shaders.cpp).
 # The generated file is part of the source tree, so this is needed only after changing a kernel:

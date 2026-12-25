@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Kernel-predicting filter of one pyramid level, blended with the learned 2x2 upsample of the coarser
 // filtered level (see core/output_filter.h). An invocation computes 2 pixels of a row, which share a

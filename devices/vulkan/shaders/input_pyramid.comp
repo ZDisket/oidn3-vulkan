@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Input pyramid (see core/input_pyramid.h): level 0 is the color, or the learned resample of the color
 // blended with the warped previous output in the temporal variant, which also updates the hidden state.

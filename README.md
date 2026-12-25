@@ -69,8 +69,7 @@ Reports from other GPUs are welcome. The output of `oidnBenchmark` with the envi
 
 ## License
 
-The Vulkan additions are under the [MIT license](LICENSE-MIT). Intel Open Image Denoise, which is most of this repository and
-from which parts of the backend derive, remains under the [Apache License 2.0](LICENSE.txt). [NOTICE.md](NOTICE.md) says which
-applies where.
+[Apache License 2.0](LICENSE.txt), like Intel Open Image Denoise, which is most of this repository and from which parts of the
+backend derive. [NOTICE.md](NOTICE.md) lists the origin of the code and the changes to Intel's files.
 
 Much of the Vulkan backend was written with Claude Code.

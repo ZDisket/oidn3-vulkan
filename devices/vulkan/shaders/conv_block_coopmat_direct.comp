@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Block of the U-Net: quantized convolutions fused into one kernel (see core/conv_block.h), with cooperative matrices
 // whose elements are accessed directly. It needs the layout described in coopmat_direct.glsl, otherwise

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 ## Copyright 2026 ZDisket
 ## Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-## SPDX-License-Identifier: Apache-2.0 AND MIT
+## SPDX-License-Identifier: Apache-2.0
 
 # Compares the output of the library with that of the PyTorch reference model (training/model.py) using
 # the same weights, on a noisy ray traced animation generated here. The other tests only check that the

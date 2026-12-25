@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Helpers shared by all kernels. The baseline kernels need no device feature besides
 // bufferDeviceAddress: memory is accessed as 32-bit words only, and FP16 values and bytes are packed

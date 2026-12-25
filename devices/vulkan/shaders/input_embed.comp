@@ -1,6 +1,6 @@
 // Copyright 2026 ZDisket
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
-// SPDX-License-Identifier: Apache-2.0 AND MIT
+// SPDX-License-Identifier: Apache-2.0
 
 // Input embedding (see core/input_embed.h): assembles the input channels of the network from the
 // images, runs the two pointwise convolutions conv_a and conv_b, and stores the result quantized and
