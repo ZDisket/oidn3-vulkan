@@ -112,6 +112,8 @@ const int A_U2 = A_U2_BASE > 1536 ? A_U2_BASE : 1536;
 const int A_U2 = A_U2_BASE;
 #endif
 const int B_U2 = B_OC_U2 > FEAT_U2 ? B_OC_U2 : FEAT_U2;
+// Reuse the padded output pitch when the feature convolution writes into localB.
+const int FEAT_STRIDE = LAST_FEAT_SRC == 1 ? B_U2 / PIXELS : FC32 / 8;
 shared uvec2 localA[A_U2];
 shared uvec2 localB[B_U2];
 
@@ -234,11 +236,13 @@ uint packAct(vec4 v)
 
 uint packFeat(vec4 v)
 {
-  // Same result as floatToE3M4 with fewer registers: the sum rounds to the step of the exponent, and has the mantissa in the low bits
+  // Adding the exponent-dependent offset rounds the mantissa to four bits.
   const vec4 u = min(abs(v), 1984.0);
   const uvec4 m = max(floatBitsToUint(u) & 0x7f800000u, uvec4(0x41800000u)) + 0x09800000u;
   precise const vec4 r = u + uintBitsToFloat(m);
-  const uvec4 q = ((floatBitsToUint(r) - m + (m >> 19) - 2400u) & 0x7fu) | ((floatBitsToUint(v) >> 24) & 0x80u);
+  // Only the low seven bits matter. The offset m has none set and the exponent bias
+  // correction of -150 * 16 is equivalent to 32 modulo 128.
+  const uvec4 q = ((floatBitsToUint(r) + (m >> 19) + 32u) & 0x7fu) | ((floatBitsToUint(v) >> 24) & 0x80u);
   return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
@@ -268,7 +272,7 @@ void storePair(int conv, uint x, uint y, uint block, uint c, ivec4 acc0, ivec4 a
   }
   else
   {
-    const uint i = (y * TW + x) * (FC32 / 8) + block * 4u + c;
+    const uint i = (y * TW + x) * FEAT_STRIDE + block * 4u + c;
     const uvec2 w = uvec2(packFeat(v0), packFeat(v1));
     if (LAST_FEAT_SRC == 1) localB[i] = w; else localA[i] = w;
   }
@@ -299,7 +303,7 @@ void storeWord(int conv, uint x, uint y, uint block, uint c, int n, ivec4 acc, C
   }
   else
   {
-    const uint i = (y * TW + x) * (FC32 / 8) + block * 4u + c;
+    const uint i = (y * TW + x) * FEAT_STRIDE + block * 4u + c;
     if (LAST_FEAT_SRC == 1) localB[i][n] = packFeat(v); else localA[i][n] = packFeat(v);
   }
 }
@@ -364,7 +368,7 @@ uint loadRawFeat(int px, int f)
 {
   if (f >= FC / 4)
     return 0u;
-  const int i = px * (FC32 / 8) + (f >> 3) * 4 + (f & 3), n = (f >> 2) & 1;
+  const int i = px * FEAT_STRIDE + (f >> 3) * 4 + (f & 3), n = (f >> 2) & 1;
   return LAST_FEAT_SRC == 1 ? localB[i][n] : localA[i][n];
 }
 

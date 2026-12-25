@@ -115,6 +115,26 @@ was 0.105 on a scale of 0 to 255. The largest individual difference was 7.25.
   to 43 dB agreement with the original on the eighth frame of a moving scene. The standard
   network retained all its channels.
 
+### Decoder feature packing
+
+A further exact optimization reuses the padded pixel stride of the output tile when storing
+the final raw features. Packing E3M4 values uses only the low seven magnitude bits, so the
+shader can omit a subtraction. The driver reported 72,192 bytes for the fused FP16 shader
+instead of 72,960, with the same 126 registers and 39,936 bytes of shared memory. The fast
+shader shrank from 69,120 to 68,352 bytes. All eleven cases in each mode kept identical output.
+
+In four alternating rounds the change reduced 1080p and 4K 2x times from 1.198 and 4.259 ms
+to 1.190 and 4.243 ms with exact FP16 input, and from 1.146 and 4.085 ms to 1.140 and 4.058 ms
+in fast mode. Allocated memory stayed the same.
+
+- Separating the final iteration of the 3x3 convolutions saved up to 0.9% on its own in exact
+  mode. Combining it with the packing change increased the register count from 126 to 130 and
+  slowed the image by about 8%. In fast mode the separate iteration alone cost 10 to 14%.
+- Reordering tiles to reuse adjacent pixels, changing the pooling reduction and skipping
+  compilation of the unused standalone decoder pipeline gave no consistent gain.
+- A four-pixel border around both histories saved bounds checks and cost 1.2 MB at 4K.
+  Results matched in exact mode, changed slightly in fast mode and showed no consistent speedup.
+
 ## What helped
 
 - **Loading the matrices costs more than multiplying them.** So every matrix of activations is now
