@@ -63,8 +63,7 @@ release.
     Xe3p-XPC microarchitectures). XMX support is *required*: Intel GPUs without
     it, e.g. Xe-LP and Xe-LPG based ones, are not supported anymore
 
--   GPUs with Vulkan 1.2 and `bufferDeviceAddress` (tested only on NVIDIA GPUs on
-    Linux); `VK_KHR_cooperative_matrix` is recommended for performance
+-   GPUs with Vulkan 1.2 and `bufferDeviceAddress` (tested only on NVIDIA GPUs); `VK_KHR_cooperative_matrix` is recommended for performance
 
 -   Native support for GPUs from other vendors, including NVIDIA, AMD, and Apple GPUs (*not*
     available yet; the supported architectures are still to be determined)

@@ -39,7 +39,7 @@ Version History
     device parameter
 -   Added support for importing external semaphores on SYCL devices
 -   Added a Vulkan device backend (`OIDN_DEVICE_TYPE_VULKAN`) for GPUs with Vulkan
-    1.2 and `bufferDeviceAddress`, tested only on NVIDIA GPUs on Linux. Filters can
+    1.2 and `bufferDeviceAddress`, tested only on NVIDIA GPUs. Filters can
     be recorded directly into command buffers of the application with the new
     `oidnExecuteVulkanFilterAsync` API function, and buffers can be imported with
     `oidnNewSharedBufferFromVulkan`. Devices are created from an application

@@ -59,7 +59,7 @@ There are three implementations with identical output. The fastest one that is k
 **Direct access to the matrices.** On NVIDIA, faster kernels access the elements of the cooperative matrices directly.
 Vulkan does not define which elements an invocation has, so the first commit of a filter runs a small kernel
 (`coopmat_probe.comp`) which checks it. If the driver has another layout, the generic kernels are used. The results are
-bit-identical. They need no other extension or feature. This was only run on the RTX 5090.
+bit-identical. They need no other extension or feature. This is only confirmed on the RTX 5090.
 
 **FP16 input (optional).** With the device parameter `vulkanFloat16Input`, the first two layers use FP16 matrices, as
 Intel's own backend does, which saves another 0.13 ms at 1080p and 0.45 ms at 4K (spatial 0.08 and 0.24). It is off by
@@ -120,7 +120,7 @@ instrumentation of the layer is the likely cause, but this is not proven.
 
 ## Known limits
 
-- Not tested on AMD, Intel, macOS or a real Windows, nor the import of Win32 handles. See the [README](../README.md#what-is-tested).
+- Not tested on AMD, Intel or macOS, nor the import of Win32 handles. See the [README](../README.md#what-is-tested).
 - Some texture formats need `shaderStorageImageExtendedFormats`.
 - No progress monitor; only device storage; textures cannot be imported from an fd, only from a Win32 handle.
 - Do not build SYCL and Vulkan texture support together.

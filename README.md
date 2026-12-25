@@ -3,8 +3,8 @@
 A Vulkan backend for the alpha of [Intel Open Image Denoise 3](https://github.com/RenderKit/oidn/tree/oidn3), whose released
 code runs only on Intel GPUs. It denoises ray traced images in real time, and can upscale them 1x to 3x.
 
-**This is an unofficial port. It is not affiliated with or endorsed by Intel.** It has only been measured on one GPU so far, an
-NVIDIA RTX 5090 on Linux. See [what is tested](#what-is-tested).
+**This is an unofficial port. It is not affiliated with or endorsed by Intel.** It was tested on two NVIDIA GPUs, an
+RTX 5090 on Linux and an RTX 3080 Ti on Windows 10. Only the first was measured. See [what is tested](#what-is-tested).
 
 ## Speed
 
@@ -59,8 +59,9 @@ device features make it fast, and the conventions of the inputs which are easy t
 | | |
 |---|---|
 | NVIDIA RTX 5090, Linux | test suite, validation layers, and comparison with Intel's PyTorch model |
-| Windows build (MinGW) | a part of the test suite, under Wine only |
-| Other NVIDIA GPUs, AMD, Intel, Windows with a real driver | **not tested** |
+| NVIDIA RTX 3080 Ti, Windows 10 | works; no timings yet |
+| Windows build (MinGW) under Wine | a part of the test suite |
+| Other NVIDIA GPUs, AMD, Intel | **not tested** |
 | macOS (MoltenVK) | **never built** |
 
 Reports from other GPUs are welcome. The output of `oidnBenchmark` with the environment variable `OIDN_VULKAN_PROFILE=1` helps most.
