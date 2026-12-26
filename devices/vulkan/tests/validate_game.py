@@ -3,6 +3,7 @@
 
 """Compare a compressed model with the full model on frame captures at identical resolution.
 
+Supply --weights with a full-model runtime, or --reference-weights with a game-model runtime.
 Use a separate directory per sequence. Inputs follow the make_lite_weights.py NPZ convention.
 Include a linear HDR RGB array named clean at output resolution wherever a reference exists.
 The optional display_level scalar defaults to 1 and affects tone mapping only.
@@ -114,7 +115,10 @@ def run_aligned(filt, packet, layout, size, jitter):
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--lib-dir', required=True)
-  parser.add_argument('--weights', required=True)
+  models = parser.add_mutually_exclusive_group(required=True)
+  models.add_argument('--weights', type=Path, help='candidate weights to compare against the embedded full model')
+  models.add_argument('--reference-weights', type=Path,
+                      help='original full weights to compare against the embedded candidate')
   parser.add_argument('--frames', type=Path, required=True, nargs='+')
   parser.add_argument('--csv', type=Path, required=True)
   formats = parser.add_mutually_exclusive_group()
@@ -144,7 +148,7 @@ def main():
       if not files:
         raise ValueError(f'No NPZ frames in {directory}')
       with ExitStack() as filters:
-        before = LibraryFilter(baseline, True)
+        before = LibraryFilter(baseline, True, args.reference_weights)
         filters.callback(before.release)
         after = LibraryFilter(current, True, args.weights)
         filters.callback(after.release)
