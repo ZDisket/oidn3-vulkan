@@ -1,14 +1,57 @@
-# Open Image Denoise 3 on Vulkan
+<h1 align="center">Open Image Denoise 3 on Vulkan</h1>
 
-An unofficial Vulkan port of [Intel Open Image Denoise 3 alpha](https://github.com/RenderKit/oidn/tree/oidn3)
-for ray-traced images. The temporal filter denoises and upscales by 1× to 3× in one pass through the network.
-The spatial filter works on a single frame. This project is independent of Intel.
+<p align="center">
+  Temporal denoising, 1×–3× upscaling and single-frame denoising for ray-traced images.
+</p>
 
-## Build and test
+<p align="center">
+  <a href="#performance">Performance</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#temporal-models">Models</a> ·
+  <a href="doc/vulkan.md">Renderer integration</a> ·
+  <a href="doc/api.md">API reference</a>
+</p>
 
-The library uses CMake, a C++17 compiler and Python 3. The source includes Vulkan headers and generated
-shaders. For the sample applications and tests, install the Vulkan loader development package as well.
-Use a Vulkan 1.2 device with a compute queue and `bufferDeviceAddress`.
+This unofficial Vulkan port of [Intel Open Image Denoise 3 alpha](https://github.com/RenderKit/oidn/tree/oidn3)
+can run inside your renderer's command buffer. The temporal filter uses motion vectors, camera jitter and
+previous frames to denoise and upscale in one network pass. The spatial filter needs only the current frame.
+
+## Performance
+
+At **4K output with 2× upscaling**, C5d took **2.296 ms** per frame on an RTX 5090, down from
+4.341 ms for Full. That saves **47% of denoiser GPU time** with the same output and history resolution.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/resolution-dark.png">
+  <img src="doc/benchmarks/resolution-light.png" width="100%"
+       alt="At 2×, median C5d time was 0.661 ms at 1080p, 1.082 ms at 1440p and 2.296 ms at 4K.">
+</picture>
+
+At **1080p output**, changing the model had a larger effect than rendering fewer input pixels.
+Switching from Full to C5d at 2× saved 0.451 ms. Going from 2× to 3× with C5d saved another
+0.008 ms in the denoiser. Rendering fewer rays can save additional time elsewhere in the frame.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/upscale-dark.png">
+  <img src="doc/benchmarks/upscale-light.png" width="100%"
+       alt="At 1080p, C5d took 0.735, 0.661 and 0.653 ms at 1×, 2× and 3×. Full took 1.171, 1.112 and 1.114 ms.">
+</picture>
+
+Both charts show Linux RTX 5090 measurements with fast arithmetic, full-resolution inference and
+automatic exposure. Timings exclude rendering, CPU submission, pipeline creation and presentation.
+See the [timings and p95 values](doc/benchmarks/rtx-5090.csv) and
+[benchmark methodology](doc/vulkan-performance.md#full-resolution-temporal-models).
+
+**Image quality.** Across 244 frames from seven Tambora sequences, Y05 passed
+both 8% limits on every frame. C5d exceeded at least one limit on 14 frames. The limits measure RGB
+difference from Full and the increase in tone-mapped RMSE against a clean target.
+[Review the results](doc/vulkan-performance.md#image-quality) before choosing a model for your game.
+
+## Quick start
+
+Use a Vulkan 1.2 device with a compute queue and `bufferDeviceAddress`. The build below needs CMake,
+Ninja, a C++17 compiler, Python 3 and the Vulkan loader development package. Vulkan headers, shaders
+and model weights are included.
 
 ```sh
 git clone https://github.com/ZDisket/oidn3-vulkan.git
@@ -16,76 +59,70 @@ cd oidn3-vulkan
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/oidnTest --device vulkan
-./build/oidnBenchmark -d vulkan -r '^RTViewportTemporalDenoiseUpscale.1920x1080.2x$' -n 100
 ```
 
-See [compilation](doc/compilation.md) for platforms and dependencies.
+Benchmark the default Full model at 1920×1080 output with 2× upscaling.
 
-## Choose a temporal model
+```sh
+./build/oidnBenchmark -d vulkan -r '^RTViewportTemporalDenoiseUpscale[.]1920x1080[.]2x$' -n 100
+```
 
-| Model | How to use it | Intended use |
-|---|---|---|
-| Full | Default build | Original temporal weights and reference for comparisons |
-| Y05 | Load the Y05 file on a filter | Smaller model with less deviation from Full than C5d on the tested clips |
-| C5d | Load the game file or set `-DOIDN_FILTER_RT_GAME=ON` | Fastest tested model, pending visual review |
+See the [build guide](doc/compilation.md) for other platforms and dependencies.
 
-All three keep the full output and history grids at the default `vulkanTemporalScale=100`.
-The game build embeds C5d for every temporal filter. The spatial filter keeps its original weights.
-To try C5d in the default build on Linux, run
+## Temporal models
+
+| Model | When to use it | How to select it |
+|:--|:--|:--|
+| **Full** | Original quality and reference comparisons | Default build |
+| **Y05** | Lower GPU cost with closer agreement to Full on the tested scenes | Load the Y05 weights |
+| **C5d** | Fastest model, pending visual review | Load the game weights or build with `-DOIDN_FILTER_RT_GAME=ON` |
+
+Try C5d in the default build on Linux with the fast arithmetic used in the charts.
 
 ```sh
 OIDN_VULKAN_FAST_MODE=1 OIDN_VULKAN_FLOAT16_INPUT=1 \
-  ./build/oidnBenchmark -d vulkan -r '^RTViewportTemporalDenoiseUpscale.1920x1080.2x$' \
+  ./build/oidnBenchmark -d vulkan -r '^RTViewportTemporalDenoiseUpscale[.]1920x1080[.]2x$' \
   --weights weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza -n 100
 ```
 
-Fast arithmetic is optional and can change the output. See [weight files](weights/README.md) and
-[per-filter selection](doc/vulkan.md#full-resolution-game-models). To revert an embedded game build,
-use the Full library or bind Full weights explicitly and start a fresh history.
+For a matching Full run, omit `--weights` and its filename. For Y05, replace `_game_i8.tza` with
+`_y05_i8.tza`. Fast arithmetic is optional and can change the output. Leave `vulkanTemporalScale`
+at its default of 100 to keep inference and history at the requested output resolution.
 
-## Performance and quality
+The game build embeds C5d for every temporal filter. The spatial filter always uses its original weights.
+To switch back, load Full explicitly or use the default build. Start a fresh history when changing models.
+See [weights and checksums](weights/README.md) and [per-filter selection](doc/vulkan.md#full-resolution-game-models).
 
-Median denoiser GPU time in milliseconds on an RTX 5090 running Linux, with 2× upscaling,
-fast arithmetic and full-resolution inference. These measurements exclude renderer work and presentation.
+## Renderer integration
 
-| Output | Full | Y05 | C5d |
-|---|---:|---:|---:|
-| 1920×1080 | 1.112 | 0.905 | 0.661 |
-| 2560×1440 | 1.901 | 1.499 | 1.082 |
-| 3840×2160 | 4.341 | 3.376 | 2.296 |
+| API | Purpose |
+|:--|:--|
+| `RTViewportTemporalDenoiseUpscale` | Denoise and upscale with motion vectors, jitter and frame history |
+| `RTViewportSpatialDenoise` | Denoise a single frame |
+| `oidnExecuteVulkanFilterAsync` | Record the filter into an application-owned Vulkan command buffer |
 
-C5d exceeded at least one of two 8% per-frame quality limits on 14 of 244 frames, particularly
-after a history reset. Y05 passed both limits on this set. Review moving scenes before shipping.
-See [measurements and limitations](doc/vulkan-performance.md#full-resolution-temporal-models).
+Both filters support buffers and textures, float and half images, and automatic exposure.
+Read the [input conventions](doc/vulkan.md#conventions-which-are-easy-to-get-wrong) and
+[command recording guide](doc/vulkan.md#recording) before integrating. The upstream alpha omits
+the OIDN 2 filters `RT` and `RTLightmap`.
 
-## Integration
+## Hardware and testing
 
-- `RTViewportTemporalDenoiseUpscale` uses motion, jitter and previous frames.
-- `RTViewportSpatialDenoise` processes individual images.
-- Both support buffers and textures, float and half images, and automatic exposure.
-- `oidnExecuteVulkanFilterAsync` records work in an application-owned command buffer.
-
-The [Vulkan guide](doc/vulkan.md) covers device features, image conventions, hardware depth, history
-resets and profiling. The [API reference](doc/api.md) lists parameters and environment overrides.
-The OIDN 2 filters `RT` and `RTLightmap` are absent from the upstream alpha.
-
-## What is tested
-
-| Hardware | Coverage |
-|---|---|
-| RTX 5090, Linux | Vulkan tests, temporal captures, PyTorch comparisons and performance measurements |
+| Platform | Coverage |
+|:--|:--|
+| RTX 5090 · Linux | Vulkan test suite, temporal replays, PyTorch comparisons and benchmarks |
 | RTX 3060 | Compact tile tuning for C5d |
-| RTX 3080 Ti, Windows 10 | Earlier Vulkan backend smoke test |
+| RTX 3080 Ti · Windows 10 | Earlier backend smoke test |
 | MinGW under Wine | Earlier partial test suite |
-| AMD, Intel, macOS | No hardware validation here |
+| AMD, Intel and macOS | Hardware validation pending |
 
-The Vulkan backend selects cooperative matrices, integer dot products or portable arithmetic based
-on device capabilities. Direct access to matrix elements is specific to a probed NVIDIA layout.
-Leave `OIDN_VULKAN_COMPACT` unset for automatic tile selection. For a performance report, include the
-GPU, driver, model, output size and a run with `OIDN_VULKAN_PROFILE=1`.
+The backend selects cooperative matrices, integer dot products or portable arithmetic based on
+device capabilities. Direct matrix access requires a verified NVIDIA layout. Leave `OIDN_VULKAN_COMPACT`
+unset for automatic tile selection. For performance reports, include the GPU, driver, model, output size
+and a profile captured with `OIDN_VULKAN_PROFILE=1`.
 
-## License
+## License and credits
 
-[Apache License 2.0](LICENSE.txt). [NOTICE.md](NOTICE.md) lists the origins of the code and weights.
+[Apache License 2.0](LICENSE.txt) · [Code and weight origins](NOTICE.md)
 
-Much of the Vulkan backend was written with Claude Code.
+This project is independent of Intel. Much of the Vulkan backend was written with Claude Code.

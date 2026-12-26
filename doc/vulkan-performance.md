@@ -12,9 +12,17 @@ These timings exclude rendering, CPU submission, pipeline creation and presentat
 | 2560×1440 | 2.144 | 1.901 | 1.499 | 1.181 | 1.082 | 1.087 |
 | 3840×2160 | 4.923 | 4.341 | 3.376 | 2.466 | 2.296 | 2.316 |
 
-The first column uses dc2c649 with FP16 input embedding. Full fast, Y05 and untuned C5d used
-the same later runtime. The tuned build embedded the same C5d weights and specialized the
-encoder and fused decoder. At 1080p, C5d also took 0.735 ms at 1× and 0.653 ms at 3×.
+The [README charts](../README.md#performance) use the fast Full, Y05 and tuned C5d results.
+Each 2× measurement includes six interleaved runs of 200 timed frames after 25 warmup frames.
+The 1× and 3× measurements at 1080p use four runs each. The median is the median of the run
+medians. The p95 uses all timed frames for that configuration. To regenerate the light and dark
+charts from the [CSV](benchmarks/rtx-5090.csv), install Matplotlib and run
+`python3 doc/benchmarks/plot.py` from the repository root.
+
+The first column uses [2b6e846](https://github.com/ZDisket/oidn3-vulkan/commit/2b6e846) with FP16 input embedding.
+Full fast, Y05 and untuned C5d used the same later runtime. The tuned build embedded the same
+C5d weights and specialized the encoder and fused decoder. At 1080p, C5d also took 0.735 ms at 1×
+and 0.653 ms at 3×.
 See [model selection](vulkan.md#full-resolution-game-models) and [weight identifiers](../weights/README.md).
 
 ### Image quality
@@ -65,7 +73,7 @@ using the original model. Times are GPU milliseconds per image on an RTX 5090, d
 
 GPU ms per output frame on the Linux RTX 5090. Six alternating rounds of `oidnBenchmark`, after
 warmup, with 120, 90 and 55 images per run at the three sizes. The baseline is the previous fast
-build with the shaders of 684d17c. All runs use fast mode, 2× upscaling per axis, full exposure
+build with the shaders of dbbf24b. All runs use fast mode, 2× upscaling per axis, full exposure
 measurement and the same weights. The results include the extra output dispatch.
 
 | Output | Previous fast | 75% | 60% | 55% | 50% | Time saved at 60% |
@@ -111,7 +119,7 @@ color history and never stores enlarged pixels in the recurrent state.
 
 On the RTX 5090 with Linux driver 580.178.04, six alternating rounds of `oidnBenchmark` gave these
 median GPU times in ms per image. Both builds used FP16 input, full autoexposure and the same weights.
-The baseline is dc2c649. The dimensions are those of the output.
+The baseline is 2b6e846. The dimensions are those of the output.
 
 | Filter | Before | After | Time saved |
 |---|---:|---:|---:|
@@ -168,7 +176,7 @@ The first two rows used six rounds and the others used four. Both baseline and e
 FP16 input. Fast mode enabled FP16 input itself. All three used the same unmodified weights and
 full autoexposure.
 
-| Filter | dc2c649 | Exact FP16 | Fast | Saved vs dc2c649 |
+| Filter | 2b6e846 | Exact FP16 | Fast | Saved vs 2b6e846 |
 |---|---:|---:|---:|---:|
 | Temporal 1920x1080 2x | 1.253 | 1.198 | 1.147 | 8.5% |
 | Temporal 3840x2160 2x | 4.718 | 4.435 | 4.186 | 11.3% |
