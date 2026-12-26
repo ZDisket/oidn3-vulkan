@@ -411,6 +411,26 @@ OIDN_NAMESPACE_BEGIN
       convPath = VulkanConvPath::Dot;
     else
       convPath = VulkanConvPath::Integer;
+
+    if (convPath == VulkanConvPath::CoopMat && coopMat.probeDirect)
+      initCompactTiles();
+  }
+
+  // Four-row tiles reduce shared memory and register pressure on the RTX 3060. Restrict
+  // automatic selection to small GA10x devices with a known SM count.
+  void VulkanDevice::initCompactTiles()
+  {
+    const bool isAmpere = props.deviceID >= 0x2200 && props.deviceID < 0x2600;
+    if (isAmpere && contains(getDeviceExtensions(instance, physicalDevice), VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME))
+    {
+      VkPhysicalDeviceShaderSMBuiltinsPropertiesNV smProps{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV};
+      VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      chain(props2, smProps);
+      instance.vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
+      compactTiles = smProps.shaderSMCount > 0 && smProps.shaderSMCount <= 32;
+    }
+    getEnvVar("OIDN_VULKAN_COMPACT", compactTiles); // for testing
   }
 
   void VulkanDevice::init()
@@ -446,7 +466,8 @@ OIDN_NAMESPACE_BEGIN
       {
       case VulkanConvPath::CoopMat:
         std::cout << "cooperative matrix " << coopMat.M << "x" << coopMat.K << "x" << coopMat.N
-                  << ", subgroup size " << coopMat.subgroupSize;
+                  << ", subgroup size " << coopMat.subgroupSize
+                  << (compactTiles ? ", compact tiles requested" : "");
         break;
       case VulkanConvPath::Dot:     std::cout << "integer dot product"; break;
       case VulkanConvPath::Integer: std::cout << "integer"; break;

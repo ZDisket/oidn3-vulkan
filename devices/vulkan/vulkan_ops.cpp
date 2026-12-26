@@ -106,8 +106,10 @@ OIDN_NAMESPACE_BEGIN
       const size_t input = (h + 2) * (tileW + 2) * (IC + padA);
       const size_t a = max(max(input, pixels * (EC + padA)), pixels * FC);
       const size_t b = pixels * max(OC + padB, size_t(FC));
-      // Fused color cache and levels 0 and 1 reuse localA after the feature convolution.
-      return max(a, fused ? size_t(1536 * 8) : size_t(0)) + b;
+      // The color cache and levels 0 and 1 reuse localA. Match PYR_U2 in conv_block_coopmat_direct.comp.
+      const int colorCache = round_up(2 * 35 * (2 * h + 3), 16);
+      const size_t pyramid = fused ? size_t(colorCache + (64 + 16) * h) * 8 : 0;
+      return max(a, pyramid) + b;
     };
 
     pipelineDesc.paramsByteSize = sizeof(ConvBlockParams);
@@ -156,7 +158,11 @@ OIDN_NAMESPACE_BEGIN
       const bool contracting = hasProjConv() && EC < OC;
       const bool narrow = hasUpSrc() && OC == 64 && !hasFeConvSplit();
       int numParts = 1;
-      for (int i = 0; i < vkshaders::numConvBlockCoopMatDirect && isDirect; ++i)
+      // Compact tiles have one subgroup for each half of a block of 32 output channels
+      const int compactSubgroups = OC / 32 * 2;
+      isCompact = isDirect && device->hasCompactTiles() && compactSubgroups * config.subgroupSize <= maxGroupSize &&
+                  getSharedByteSize(4, true) <= limits.maxComputeSharedMemorySize;
+      for (int i = 0; i < vkshaders::numConvBlockCoopMatDirect && isDirect && !isCompact; ++i)
       {
         // Keep the tallest tiles for pooling. Eight rows amortize the contracting decoder's loads.
         const VulkanCoopMatDirectShader& variant = vkshaders::convBlockCoopMatDirect[i];
@@ -172,9 +178,14 @@ OIDN_NAMESPACE_BEGIN
         tileH = variant.tileH;
         numParts = variant.parts;
       }
+      if (isCompact)
+      {
+        pipelineDesc.shader = &vkshaders::convBlockCoopMatDirectH4P2Compact;
+        tileH = 4;
+      }
       isDirect = pipelineDesc.shader != nullptr;
-      numSubgroups *= numParts;
-      if (isDirect && !hasEnoughTiles())
+      numSubgroups = isCompact ? compactSubgroups : numSubgroups * numParts;
+      if (isDirect && !isCompact && !hasEnoughTiles())
       {
         // The time of a tile matters instead of the throughput: a subgroup for each part
         numSubgroups = max(numSubgroups, min(OC / 32 * numParts, maxGroupSize / config.subgroupSize));
@@ -233,7 +244,7 @@ OIDN_NAMESPACE_BEGIN
       pipelineDesc.constants.push_back(uint32_t(windowH));
     }
 
-    fitsPyramid = isDirect && tileH == 6 && tileW == 16 &&
+    fitsPyramid = isDirect && (tileH == 6 || isCompact) && tileW == 16 &&
                   pipelineDesc.constants[0] >= uint32_t(tileH * tileW) &&
                   getSharedByteSize(tileH, true, true) <= limits.maxComputeSharedMemorySize;
   }
@@ -394,6 +405,10 @@ OIDN_NAMESPACE_BEGIN
       // Unroll a short spatial loop only when the accumulators fit alongside the prefetched rows.
       if (tileH == 10 && full == 0 && blocks == 4 && spatConvDesc.weightDesc.getPaddedO() == 64)
         pipelineDesc.shader = &vkshaders::convBlockCoopMatDirectH10P2Short;
+
+      // The tiles of a large level compete for the weights, so they should start at different ones
+      if (isCompact && full == 0 && blocks == 4)
+        pipelineDesc.shader = &vkshaders::convBlockCoopMatDirectH4P2CompactStagger;
     }
     if (hasExpdConv())
       appendConv(consts, weights, expdConv, expdConvDesc, 255.f);
@@ -552,6 +567,8 @@ OIDN_NAMESPACE_BEGIN
     tileW = 8;
     if (device->isNVIDIA() && min(limits.maxComputeWorkGroupInvocations, limits.maxComputeWorkGroupSize[0]) >= 256)
       tileW = isFloat16 ? 16 : 32;
+    if (isFloat16 && device->hasCompactTiles())
+      tileH = 4;
   }
 
   void VulkanInputEmbed::finalize()
@@ -866,8 +883,12 @@ OIDN_NAMESPACE_BEGIN
     if (decoder)
     {
       desc = decoder->pipelineDesc;
-      desc.shader = texture ? &vkshaders::convBlockCoopMatDirectH6P2PyrTexture
-                            : &vkshaders::convBlockCoopMatDirectH6P2Pyr;
+      if (decoder->isCompact)
+        desc.shader = texture ? &vkshaders::convBlockCoopMatDirectH4P2PyrTexture
+                              : &vkshaders::convBlockCoopMatDirectH4P2Pyr;
+      else
+        desc.shader = texture ? &vkshaders::convBlockCoopMatDirectH6P2PyrTexture
+                              : &vkshaders::convBlockCoopMatDirectH6P2Pyr;
       desc.constants.push_back(channels);
       desc.constants.push_back(fastPack);
       desc.constants.push_back(getColorFormat(color.get()));

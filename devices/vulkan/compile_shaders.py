@@ -35,6 +35,17 @@ KERNELS = [
   ('convBlockCoopMatDirectH10P2Short', 'conv_block_coopmat_direct',
    ['COOPMAT_DIRECT', 'TILE_H=10', 'PARTS=2', 'SHORT_SPATIAL']),
 ] + [
+  # Tiles of small Ampere devices, see VulkanDevice::hasCompactTiles()
+  ('convBlockCoopMatDirectH4P2Compact', 'conv_block_coopmat_direct',
+   ['COOPMAT_DIRECT', 'TILE_H=4', 'PARTS=2', 'SHORT_SPATIAL', 'COMPACT', 'FIXED_ORDER']),
+  ('convBlockCoopMatDirectH4P2CompactStagger', 'conv_block_coopmat_direct',
+   ['COOPMAT_DIRECT', 'TILE_H=4', 'PARTS=2', 'SHORT_SPATIAL', 'COMPACT']),
+] + [
+  ('convBlockCoopMatDirectH4P2Pyr' + ('Texture' if texture else ''), 'conv_block_coopmat_direct',
+   ['COOPMAT_DIRECT', 'TILE_H=4', 'PARTS=2', 'SHORT_SPATIAL', 'COMPACT', 'FUSED_PYR'] +
+   (['TEXTURE'] if texture else []))
+  for texture in (False, True)
+] + [
   ('convBlockCoopMatDirectH6P2Pyr' + ('Texture' if texture else ''), 'conv_block_coopmat_direct',
    ['COOPMAT_DIRECT', 'TILE_H=6', 'PARTS=2', 'FUSED_PYR'] + (['TEXTURE'] if texture else []))
   for texture in (False, True)
@@ -126,16 +137,22 @@ def generate_conv(M, K, N, tile_h):
 #
 # The accumulators begin with the corrections, which saves an addition for each of them. Only the highest tiles add them
 # after the products, as they are 50 % slower otherwise.
-def generate_direct_conv(tile_h, parts, short_spatial):
+#
+# The compact tiles unroll all loops over the input channels. With a fixed order the compiler also knows all
+# positions of the weights and activations, which is faster unless many tiles compete for the same weights.
+def generate_direct_conv(tile_h, parts, short_spatial, compact=False, fixed_order=False):
   rows, halves = tile_h, 2 // parts
   init_corr = tile_h <= 6
   corr = 'false' if init_corr else 'true' # whether to add them after the products
   macros = ''
-  for name, kernel, unroll in (('CONV1', 1, tile_h >= 6), ('PROJ', 1, tile_h > 6), ('CONV3', 3, short_spatial)):
+  for name, kernel, unroll in (('CONV1', 1, tile_h >= 6 or compact),
+                               ('PROJ', 1, tile_h > 6 or compact),
+                               ('CONV3', 3, short_spatial)):
     steps = 'SPAT_STEPS' if kernel == 3 else '((INC) / 32)'
     lines = [f'#define DEFINE_{name}(NAME, CONV, KERNEL, INC, OUTC, WEIGHT, SRC, PAD_SRC, X, Y, W)',
              'void NAME()', '{',
              f'const int BLOCKS = ((OUTC) + 31) / 32, NUM_PARTS = {parts} * BLOCKS, STEPS = {steps};',
+             'const int first = 0;' if fixed_order else
              'const int first = int(gl_WorkGroupID.x * 5 + gl_WorkGroupID.y * 7) % STEPS;']
     matrices = [(ky, n) for ky in range(kernel) for n in range(halves)]
     # In a block with zero corners, handle the middle column here and any side taps below.
@@ -265,7 +282,8 @@ def main():
           f.write(generate_conv(*(int(values[v]) for v in ('COOPMAT_M', 'COOPMAT_K', 'COOPMAT_N', 'TILE_H'))))
       if 'PARTS' in values:
         with open(os.path.join(tmp, 'conv_coopmat_direct.glsl'), 'w') as f:
-          f.write(generate_direct_conv(int(values['TILE_H']), int(values['PARTS']), 'SHORT_SPATIAL' in defines))
+          f.write(generate_direct_conv(int(values['TILE_H']), int(values['PARTS']), 'SHORT_SPATIAL' in defines,
+                                       'COMPACT' in defines, 'FIXED_ORDER' in defines))
       run([args.glslang, '-V', '--target-env', 'vulkan1.2', '-I' + os.path.join(ROOT, 'shaders'), '-I' + tmp] +
           ['-D' + d for d in defines] + [os.path.join(ROOT, 'shaders', source + '.comp'), '-o', spv])
       if args.spirv_opt:

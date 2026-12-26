@@ -2,7 +2,7 @@
 // Copyright 2026 Intel Corporation (the parts derived from Open Image Denoise)
 // SPDX-License-Identifier: Apache-2.0
 
-// Fine levels of the temporal input pyramid in a 6x16 decoder tile.
+// Fine levels of the temporal input pyramid in a 6x16 or 4x16 decoder tile.
 // See input_pyramid.comp for the standalone path and input_pyramid_coarse.comp for the remaining levels.
 
 ivec2 pyrGetSize(uint v) { return ivec2(v & 0xffffu, v >> 16); }
@@ -45,7 +45,7 @@ vec4 pyrLoadColor(Image im, int h, int w)
 }
 
 // The fused pyramid reads the raw features of group B from localB and reuses localA for pooling.
-// localA layout (reused after convFeatA):
+// localA layout (reused after convFeatA), for 6 rows:
 //   [0 .. 1049]:    color cache (up to 525 pixels x 2 uvec2 = vec4)
 //   [1056 .. 1439]: local0 (192 pairs x PYR_C uints)
 //   [1440 .. 1535]: local1 (48 pairs x PYR_C uints)
@@ -78,8 +78,8 @@ void runFusedPyramid(int id, ivec2 tileBegin)
 
   // 2. Level 0: up to 16 * (TH*2) pairs (up to two pairs per thread for narrow decoders)
   const int BW = TW;
-  const int L0_OFF = 1056;
-  const int L1_OFF = 1440;
+  const int L0_OFF = PYR_L0_OFF;
+  const int L1_OFF = PYR_L1_OFF;
   for (int pair = id; pair < rows0 * BW; pair += int(gl_WorkGroupSize.x))
   {
     const int r = pair / BW, x = pair % BW;

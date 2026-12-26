@@ -79,6 +79,9 @@ OIDN_NAMESPACE_BEGIN
     VulkanConvPath getConvPath() const { return convPath; }
     const VulkanCoopMatConfig& getCoopMatConfig() const { return coopMat; }
 
+    // Whether low tiles with little shared memory are faster in the direct matrix kernels
+    bool hasCompactTiles() const { return compactTiles; }
+
     // Returns the index of a memory type with all required and as many preferred properties as possible,
     // -1 if there is none
     int findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred,
@@ -92,6 +95,7 @@ OIDN_NAMESPACE_BEGIN
     void init() override;
     void createDevice();
     void initConvPath();
+    void initCompactTiles();
     bool isCoopMatFast(const VkPhysicalDeviceDriverProperties& driverProps,
                        const VkPhysicalDeviceShaderIntegerDotProductProperties& dotProps,
                        const VkPhysicalDeviceSubgroupSizeControlProperties& sizeProps) const;
@@ -122,6 +126,7 @@ OIDN_NAMESPACE_BEGIN
 
     VulkanConvPath convPath = VulkanConvPath::Integer;
     VulkanCoopMatConfig coopMat;
+    bool compactTiles = false;
   };
 
 OIDN_NAMESPACE_END

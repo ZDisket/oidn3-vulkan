@@ -109,7 +109,11 @@ const int B_OC_U2 = PIXELS * (OC / 8 + (PAD_B ? 2 : 0));
 const int MAX_IN_EXPD_U2 = IN_U2 > EXPD_U2 ? IN_U2 : EXPD_U2;
 const int A_U2_BASE = MAX_IN_EXPD_U2 > FEAT_U2 ? MAX_IN_EXPD_U2 : FEAT_U2;
 #if defined(FUSED_PYR)
-const int A_U2 = A_U2_BASE > 1536 ? A_U2_BASE : 1536;
+// Color cache of up to 35 x (2 * TH + 3) pixels and levels 0 and 1 of the pyramid, see runFusedPyramid()
+const int PYR_L0_OFF = (70 * (2 * TILE_H + 3) + 15) & ~15;
+const int PYR_L1_OFF = PYR_L0_OFF + 64 * TILE_H;
+const int PYR_U2 = PYR_L1_OFF + 16 * TILE_H;
+const int A_U2 = A_U2_BASE > PYR_U2 ? A_U2_BASE : PYR_U2;
 #else
 const int A_U2 = A_U2_BASE;
 #endif

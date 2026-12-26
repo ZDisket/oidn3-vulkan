@@ -41,6 +41,7 @@ OIDN_NAMESPACE_BEGIN
     bool hasFloatSums = false; // whether the weights allow the faster conversion of the sums (see appendConv())
     bool fusedWithPyramid = false;
     bool fitsPyramid = false;
+    bool isCompact = false; // see VulkanDevice::hasCompactTiles()
     VulkanPipelineDesc pipelineDesc;
     Ref<Buffer> constsBuffer;  // scales, biases and corrections of the convolutions
     Ref<Buffer> weightsBuffer; // rearranged weights of the convolutions
