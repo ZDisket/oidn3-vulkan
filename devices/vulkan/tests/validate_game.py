@@ -6,6 +6,8 @@
 Use a separate directory per sequence. Inputs follow the make_lite_weights.py NPZ convention.
 Include a linear HDR RGB array named clean at output resolution wherever a reference exists.
 The optional display_level scalar defaults to 1 and affects tone mapping only.
+Specify output_size as (height, width) for exact output dimensions, or use upscale (default 2).
+Set reset_history to true on the first frame after a cut.
 """
 
 import argparse
@@ -22,6 +24,21 @@ def ratio(value, reference):
   if reference == 0:
     return 0. if value == 0 else float('inf')
   return 100. * value / reference
+
+
+def output_size(record, height, width):
+  if 'output_size' in record:
+    size = record['output_size']
+    if 'upscale' in record or size.shape != (2,) or not np.issubdtype(size.dtype, np.integer):
+      raise ValueError('Expected integer output_size (height, width) without upscale')
+    # The API allows the input at 3x to be rounded down on either axis.
+    if any(target < source or target // 3 > source for source, target in zip((height, width), size.tolist())):
+      raise ValueError('Output dimensions outside the supported range')
+    return tuple(map(int, size))
+  scale = float(np.asarray(record.get('upscale', 2.)).item())
+  if not (1 <= scale <= 3):
+    raise ValueError('Invalid upscale factor')
+  return round(height * scale), round(width * scale)
 
 
 def measure(reference, result, clean, level):
@@ -150,18 +167,22 @@ def main():
               elif dtype == np.float16 and (key != 'mvzb' or args.aligned_half) and np.abs(data).max() > 65504:
                 raise ValueError(f'{key} does not fit in FP16 in {path}')
             jitter = tuple(record['jitter'].reshape(2))
-            scale = float(np.asarray(record.get('upscale', 2.)).item())
+            size = output_size(record, height, width)
+            reset = np.asarray(record.get('reset_history', False)).item()
+            if reset not in (False, True):
+              raise ValueError(f'Invalid reset_history in {path}')
             level = float(np.asarray(record.get('display_level', 1.)).item())
             clean = record.get('clean')
           if not np.isfinite(jitter).all() or not np.isfinite(level) or level <= 0:
             raise ValueError(f'Invalid jitter or display level in {path}')
-          if not (1 <= scale <= 3):
-            raise ValueError(f'Invalid upscale factor in {path}')
-          size = (round(height * scale), round(width * scale))
           shape = (height, width, size)
           if locked_shape and locked_shape != shape:
             raise ValueError(f'Resolution changed in {directory}. Start a separate sequence.')
           locked_shape = shape
+          if reset:
+            for filt in (before, after):
+              filt.oidn.SetFilterBool(filt.filter, b'resetHistory', True)
+              filt.oidn.check()
           if args.aligned_half:
             packet, layout = pack_half(frame)
             a = run_aligned(before, packet, layout, size, jitter)
