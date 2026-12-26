@@ -2300,6 +2300,55 @@ TEST_CASE("upscaling factor", "[upscale]")
 
   DeviceRef device = makeAndCommitDevice();
 
+  if (device.get<DeviceType>("type") == DeviceType::Vulkan && !std::getenv("OIDN_VULKAN_TEMPORAL_SCALE"))
+  {
+    SECTION("Vulkan temporal scale")
+    {
+      DeviceRef scaled = makeDevice();
+      REQUIRE(scaled.get<int>("vulkanTemporalScale") == 100);
+      for (int invalid : {49, 101})
+      {
+        scaled.set("vulkanTemporalScale", invalid);
+        REQUIRE(scaled.getError() == Error::InvalidArgument);
+        REQUIRE(scaled.get<int>("vulkanTemporalScale") == 100);
+      }
+      scaled.set("vulkanTemporalScale", 50);
+      scaled.commit();
+      REQUIRE(scaled.getError() == Error::None);
+      REQUIRE(scaled.get<int>("vulkanTemporalScale") == 50);
+
+      // With a 5:3 enlargement the network size is clamped to the input. Every fifth
+      // pixel center coincides with a native one, even on subsequent frames.
+      FilterRef native = scaled.newFilter(cfg.type);
+      FilterRef enlarged = scaled.newFilter(cfg.type);
+      auto inputs = configureFilter(scaled, native, cfg, 39, 21);
+      inputs[0] = makeRandomImage(scaled, 39, 21);
+      setFilterImage(native, "color", inputs[0]);
+      for (size_t i = 0; i < inputs.size(); ++i)
+        setFilterImage(enlarged, cfg.aovs[i].name, inputs[i]);
+      setTemporalParams(enlarged, cfg);
+      auto small = makeImage(scaled, 39, 21);
+      auto large = makeImage(scaled, 65, 35);
+      setFilterImage(native, "output", small);
+      setFilterImage(enlarged, "output", large);
+      native.commit();
+      enlarged.commit();
+      REQUIRE(scaled.getError() == Error::None);
+      for (int frame = 0; frame < 3; ++frame)
+      {
+        native.execute();
+        enlarged.execute();
+        REQUIRE(scaled.getError() == Error::None);
+        small->toHost();
+        REQUIRE(isBetween(large, 0.f, 1.f));
+        for (int y = 0; y < 7; ++y)
+          for (int x = 0; x < 13; ++x)
+            for (int c = 0; c < 3; ++c)
+              REQUIRE(large->get(5*y + 2, 5*x + 2, c) == small->get(3*y + 1, 3*x + 1, c));
+      }
+    }
+  }
+
   // Any fractional factor between 1x and 3x is supported (including floor rounding at 3x)
   SECTION("supported factors")
   {

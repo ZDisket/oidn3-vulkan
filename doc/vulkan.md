@@ -95,6 +95,32 @@ On a separate moving HDR sequence, the mean absolute error in linear RGB at 2x r
 from 0.00287 with exact FP16 input to 0.00299 with fast mode. See
 [vulkan-performance.md](vulkan-performance.md) for timings and the sequence comparison.
 
+**Game mode for temporal upscaling (optional).** Set `vulkanTemporalScale` to an integer percentage
+from 50 through 100 before device commit. The default of 100 keeps the full network resolution.
+The scale works independently of fast arithmetic. To enable both on a device with the features above, use
+
+```cpp
+oidnSetDeviceBool(device, "vulkanFastMode", true);
+oidnSetDeviceInt(device, "vulkanTemporalScale", 60);
+oidnCommitDevice(device);
+```
+
+For each axis the network runs at `max(input, ceil(output * percent / 100))`. For example, 960×540 to
+1920×1080 at 60 runs the network at 1152×648. The temporal filter keeps both history tensors at
+the internal resolution. A final sharpened cubic interpolation reads the current color history and
+limits each channel to the range of the four central samples. It writes the requested output
+without feeding sharpened values into the next frame. There is no extra output-sized allocation.
+
+The input images, depth, motion, jitter and exposure conventions stay the same. At 1× the network
+already runs at the input size and the extra pass is skipped. Spatial filters ignore this setting.
+Keep the scale fixed for the device lifetime. A device change requires new filters and fresh history.
+
+Start with 75 to preserve more detail or 60 to prioritize frame time. At 50 and 2× the network
+denoises at the input size and all enlargement is spatial. Inspect fine patterns, thin geometry,
+highlights and disocclusions in motion. Scaling can soften details and sharpening can amplify noise.
+Use 100 for comparisons with the original model. The environment variable
+`OIDN_VULKAN_TEMPORAL_SCALE` overrides the device setting at commit.
+
 **Smaller weights.** `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza` makes the temporal filter 3 to 4 % faster
 with cooperative matrices and about 10 % with dot products, and works on all devices. It is
 used only if the application loads the file and passes it before committing the filter:

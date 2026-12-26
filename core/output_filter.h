@@ -45,6 +45,7 @@ OIDN_NAMESPACE_BEGIN
     TensorDesc featuresDesc; // K*K ch (coarsest) or K*K+upsampleC+blendC ch (other) features
     TensorDesc coarseDesc;   // coarser filtered level (C, H/2, W/2); ignored for coarsest
     TensorDesc dstDesc;      // dst tensor (C, H, W); ignored for finest variant
+    int imageH = 0, imageW = 0; // unpadded finest level, before any final resize
     ImageDesc  dstImageDesc; // dst image; used for finest variant only
     // Full temporal recurrence (Finest only): store the unclamped output to the output history
     // tensor (4ch HWC FP16, 8 bytes/pixel, padded to 4 channels).

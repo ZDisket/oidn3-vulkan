@@ -569,6 +569,17 @@ OIDN_NAMESPACE_BEGIN
     // and the number of tiles is a multiple of the number of subdevices
     H = output->getH();
     W = output->getW();
+    const int scale = device->getTemporalScalePercent();
+    if (temporal && scale < 100)
+    {
+      // Keep every input sample. Only the final image is enlarged, never the recurrent state.
+      auto scaled = [scale](int in, int out)
+      {
+        return max(in, int((int64_t(out) * scale + 99) / 100));
+      };
+      H = scaled(color->getH(), H);
+      W = scaled(color->getW(), W);
+    }
     tileH = round_up(H, minTileAlignment); // add minimum device-independent padding
     tileW = max(round_up(W, minTileAlignment), minPaddedTileW);
     tilePadH = tileH % tileAlignment; // increase the overlap on the bottom to align offsets
@@ -617,7 +628,9 @@ OIDN_NAMESPACE_BEGIN
 
     if (device->isVerbose(2))
     {
-      std::cout << "Image size: " << W << "x" << H << std::endl;
+      std::cout << "Image size: " << output->getW() << "x" << output->getH() << std::endl;
+      if (W != output->getW() || H != output->getH())
+        std::cout << "Network size: " << W << "x" << H << std::endl;
       std::cout << "Tile size : " << tileW << "x" << tileH << std::endl;
       std::cout << "Tile count: " << tileCountW << "x" << tileCountH << std::endl;
       std::cout << "In-place  : " << (inplace ? "true" : "false") << std::endl;

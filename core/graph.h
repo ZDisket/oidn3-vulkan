@@ -80,7 +80,7 @@ OIDN_NAMESPACE_BEGIN
     Ref<OutputFilter> addOutputFilter(const std::string& name,
                                       OutputFilterVariant variant,
                                       int filterK, int upsampleC, int blendC,
-                                      const Ref<Op>& pyramidOp, int pyramidLevel,
+                                      const Ref<InputPyramid>& pyramidOp, int pyramidLevel,
                                       const Ref<Op>& featuresOp,
                                       const Ref<Op>& coarseOp = nullptr,
                                       const Ref<Image>& dstImage = nullptr,

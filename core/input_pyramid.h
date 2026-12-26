@@ -37,6 +37,8 @@ OIDN_NAMESPACE_BEGIN
   public:
     InputPyramid(const InputPyramidDesc& desc);
 
+    int getImageH() const { return imageH; }
+    int getImageW() const { return imageW; }
     TensorDesc getPyramidDesc(int level) const { return pyramidDesc[level]; }
     Ref<Tensor> getPyramid(int level) const { return pyramid[level]; }
 

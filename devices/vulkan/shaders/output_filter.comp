@@ -21,6 +21,9 @@ layout(constant_id = 5) const int  FEAT_WORDS = 4;   // words per pixel of the f
 layout(constant_id = 6) const bool FAST_PACK_HALF = false;
 layout(constant_id = 7) const uint DST_FORMAT = 0u;  // 0=generic, 1=half4a, 2=half3a(wStride>=8), 3=float4a, 4=float3
 
+layout(constant_id = 8) const bool HISTORY_ONLY = false;
+layout(constant_id = 9) const bool RESIZE = false;
+
 uint packH(vec2 v) { return FAST_PACK_HALF ? packHalf2x16(v) : packHalf(v); }
 uvec2 packH4(vec4 v) { return FAST_PACK_HALF ? uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)) : packHalf4(v); }
 
@@ -35,7 +38,7 @@ layout(push_constant, std430) uniform Params
   Words dst;       // not TO_IMAGE
   Words history;   // HISTORY only: 4 x FP16 per pixel
   Image dstImage;  // TO_IMAGE only
-  int H, W;        // size of the level
+  int H, W;        // size of the level, unpadded when reading history for RESIZE
   int finePitch, coarsePitch, dstPitch; // in pixels
   int featH, featPitch;
   int outH, outW;  // size of the destination
@@ -175,12 +178,78 @@ void storePixels(int h, int w, uvec2 a, uvec2 b)
 
 #endif
 
-const bool USE_FINE_SHMEM = (K == 3);
+const bool USE_FINE_SHMEM = !RESIZE && K == 3;
 const int FINE_SH_H = 8 + 2 * R, FINE_SH_W = 10;
 shared uint fineCache[USE_FINE_SHMEM ? FINE_SH_H * FINE_SH_W * 4 : 1];
 
+void writeImage(int h, int w, bool both, uvec2 o0, uvec2 o1)
+{
+  #if defined(TEXTURE)
+    vec4 f0 = unpackHalf4(o0);
+    vec4 f1 = unpackHalf4(o1);
+    if (C < 4)
+    {
+      f0.w = 1.0;
+      f1.w = 1.0;
+    }
+    const ivec2 p = ivec2(P.dstImage.ptr) + ivec2(w, h);
+    imageStore(dstTex, p, f0);
+    if (both)
+      imageStore(dstTex, p + ivec2(1, 0), f1);
+  #else
+    if (both)
+      storePixels(h, w, o0, o1);
+    else
+      storePixel(h, w, o0);
+  #endif
+}
+
+// Sharpen the cubic by amplifying the second differences. This leaves linear ramps
+// unchanged. Bound each output channel by the central four samples to limit HDR halos.
+vec4 cubic(vec4 a, vec4 b, vec4 c, vec4 d, float t)
+{
+  vec4 delta = c - b;
+  return mix(b, c, t) + (2.0 * t * (1.0 - t)) *
+         mix((b - a) - delta, delta - (d - c), t);
+}
+
+uvec2 reconstruct(ivec2 pixel)
+{
+  vec2 src = (vec2(pixel) + 0.5) * (vec2(P.W, P.H) / vec2(P.outW, P.outH)) - 0.5;
+  ivec2 base = ivec2(floor(src));
+  vec2 t = fract(src);
+  vec4 rows[4];
+  vec4 lo = vec4(65504.0), hi = vec4(0.0);
+  [[unroll]] for (int y = 0; y < 4; ++y)
+  {
+    int row = clampIndex(base.y + y - 1, P.H) * P.dstPitch;
+    vec4 v[4];
+    [[unroll]] for (int x = 0; x < 4; ++x)
+    {
+      int i = row + clampIndex(base.x + x - 1, P.W);
+      v[x] = unpackHalf4(Pairs(uvec2(P.history)).d[i]);
+    }
+    if (y == 1 || y == 2)
+    {
+      lo = min(lo, min(v[1], v[2]));
+      hi = max(hi, max(v[1], v[2]));
+    }
+    rows[y] = cubic(v[0], v[1], v[2], v[3], t.x);
+  }
+  return clampHalf4(packH4(clamp(cubic(rows[0], rows[1], rows[2], rows[3], t.y), lo, hi)));
+}
+
 void main()
 {
+  if (RESIZE)
+  {
+    int h = int(gl_GlobalInvocationID.y);
+    int w = int(gl_GlobalInvocationID.x) * 2;
+    if (h < P.outH && w < P.outW)
+      writeImage(h, w, w + 1 < P.outW, reconstruct(ivec2(w, h)), reconstruct(ivec2(w + 1, h)));
+    return;
+  }
+
   if (USE_FINE_SHMEM)
   {
     const int tid = int(gl_LocalInvocationIndex);
@@ -364,28 +433,14 @@ void main()
         Pairs(uvec2(P.history)).d[i] = v0;
     }
 
+    if (HISTORY_ONLY)
+      return;
+
     // The output is rounded to FP16, the precision of the levels, also for an FP32 destination.
     // This removes the rounding errors of the filter: filtering equal values is exact.
     const uvec2 o0 = clampHalf4(v0);
     const uvec2 o1 = clampHalf4(v1);
-  #if defined(TEXTURE)
-    vec4 f0 = unpackHalf4(o0);
-    vec4 f1 = unpackHalf4(o1);
-    if (C < 4)
-    {
-      f0.w = 1.0;
-      f1.w = 1.0;
-    }
-    const ivec2 p = ivec2(P.dstImage.ptr) + ivec2(w, h);
-    imageStore(dstTex, p, f0);
-    if (both)
-      imageStore(dstTex, p + ivec2(1, 0), f1);
-  #else
-    if (both)
-      storePixels(h, w, o0, o1);
-    else
-      storePixel(h, w, o0);
-  #endif
+    writeImage(h, w, both, o0, o1);
   }
   else
   {

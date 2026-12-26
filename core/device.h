@@ -128,6 +128,7 @@ OIDN_NAMESPACE_BEGIN
     // whatever its width.
     const DeviceTensorTraits& getTensorTraits(DataType dataType) const;
 
+    int getTemporalScalePercent() const { return temporalScalePercent; }
     int getMinTileAlignment() const { return minTileAlignment; }
     virtual bool needWeightAndBiasOnDevice() const { return true; }
 
@@ -186,6 +187,7 @@ OIDN_NAMESPACE_BEGIN
     DeviceTensorTraits floatTensorTraits;
     DeviceTensorTraits int8TensorTraits;
 
+    int temporalScalePercent = 100; // internal resolution of the temporal filter, per axis
     int minTileAlignment = 1; // minimum spatial tile alignment in pixels
 
     bool systemMemorySupported  = false;

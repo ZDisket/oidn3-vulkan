@@ -908,6 +908,8 @@ OIDN_NAMESPACE_BEGIN
 
   void VulkanOutputFilter::finalize()
   {
+    if (storeHistory && (imageW != dstImageDesc.getW() || imageH != dstImageDesc.getH()))
+      historyPipeline = engine->getPipeline(getPipelineDesc(true));
     engine->getPipeline(getPipelineDesc());
 
     // This is the last operation, by now the compilation of all kernels has been started
@@ -915,14 +917,14 @@ OIDN_NAMESPACE_BEGIN
       engine->waitPipelines();
   }
 
-  VulkanPipelineDesc VulkanOutputFilter::getPipelineDesc() const
+  VulkanPipelineDesc VulkanOutputFilter::getPipelineDesc(bool historyOnly) const
   {
     const bool blend     = variant != OutputFilterVariant::Coarsest;
     const bool toImage   = variant == OutputFilterVariant::Finest;
-    const bool toTexture = toImage && dstImage->isTexture();
+    const bool toTexture = toImage && !historyOnly && dstImage->isTexture();
 
     uint32_t dstFormat = 0;
-    if (toImage && !toTexture)
+    if (toImage && !historyOnly && !toTexture)
     {
       const uint32_t mis = getBufferImageMisalign(dstImage.get());
       const int ch = dstImage->getC();
@@ -949,7 +951,8 @@ OIDN_NAMESPACE_BEGIN
     pipelineDesc.constants      = {uint32_t(filterK), uint32_t(fineDesc.getC()), uint32_t(blend),
                                    uint32_t(toImage), uint32_t(storeHistory),
                                    uint32_t(featuresDesc.getPaddedC() / 4),
-                                   uint32_t(engine->hasFastPackHalf()), dstFormat};
+                                   uint32_t(engine->hasFastPackHalf()), dstFormat,
+                                   uint32_t(historyOnly), uint32_t(!historyOnly && historyPipeline)};
     if (toTexture)
       pipelineDesc.storageFormat = static_cast<const VulkanTexture*>(dstImage->getTexture())->getFormat();
     return pipelineDesc;
@@ -992,6 +995,19 @@ OIDN_NAMESPACE_BEGIN
       params.dstPitch = dstDesc.getPaddedW();
       params.outH     = params.H;
       params.outW     = params.W;
+    }
+
+    if (historyPipeline)
+    {
+      // First filter at the logical network size. The final dispatch reads the existing
+      // history directly, so resizing needs no extra image and never feeds back into history.
+      params.outH = imageH;
+      params.outW = imageW;
+      engine->submitKernel(historyPipeline, &params, ceil_div(imageW, 16), ceil_div(imageH, 8));
+      params.H = imageH;
+      params.W = imageW;
+      params.outH = dstImageDesc.getH();
+      params.outW = dstImageDesc.getW();
     }
 
     engine->submitKernel(engine->getPipeline(getPipelineDesc()), &params,

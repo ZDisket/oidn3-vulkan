@@ -97,7 +97,9 @@ OIDN_NAMESPACE_BEGIN
     void submitKernels(const Ref<CancellationToken>& ct) override;
 
   private:
-    VulkanPipelineDesc getPipelineDesc() const;
+    VulkanPipelineDesc getPipelineDesc(bool historyOnly = false) const;
+
+    const VulkanPipeline* historyPipeline = nullptr;
 
     VulkanEngine* engine;
   };

@@ -257,7 +257,7 @@ OIDN_NAMESPACE_BEGIN
   Ref<OutputFilter> Graph::addOutputFilter(const std::string& name,
                                            OutputFilterVariant variant,
                                            int filterK, int upsampleC, int blendC,
-                                           const Ref<Op>& pyramidOp, int pyramidLevel,
+                                           const Ref<InputPyramid>& pyramidOp, int pyramidLevel,
                                            const Ref<Op>& featuresOp,
                                            const Ref<Op>& coarseOp,
                                            const Ref<Image>& dstImage,
@@ -296,6 +296,8 @@ OIDN_NAMESPACE_BEGIN
       if (!dstImage)
         throw std::invalid_argument("finest output filter requires a dstImage");
       desc.dstImageDesc = dstImage->getDesc();
+      desc.imageH = pyramidOp->getImageH();
+      desc.imageW = pyramidOp->getImageW();
 
       // Full recurrence: store the unclamped output in a 4ch HWC FP16 history tensor (8 B/px) at
       // output resolution; the hidden history is written directly by InputPyramid.

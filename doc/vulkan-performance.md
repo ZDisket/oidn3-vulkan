@@ -10,6 +10,52 @@ The measurements are kept so that nobody repeats the failed attempts. RTX 5090, 
 | Integer dot products | 11.0 -> 5.2 | 41.8 -> 18.9 |
 | FP32, before: 32-bit integers | 19.9 -> 10.0 | 68.5 -> 38.2 |
 
+## Opt-in temporal scaling for games
+
+GPU ms per output frame on the Linux RTX 5090. Six alternating rounds of `oidnBenchmark`, after
+warmup, with 120, 90 and 55 images per run at the three sizes. The baseline is the previous fast
+build with the shaders of 684d17c. All runs use fast mode, 2× upscaling per axis, full exposure
+measurement and the same weights. The results include the extra output dispatch.
+
+| Output | Previous fast | 75% | 60% | 55% | 50% | Time saved at 60% |
+|---|---:|---:|---:|---:|---:|---:|
+| 1920x1080 | 1.138 | 0.758 | 0.567 | 0.512 | 0.415 | 50.1% |
+| 2560x1440 | 1.876 | 1.187 | 0.856 | 0.759 | 0.663 | 54.4% |
+| 3840x2160 | 4.204 | 2.436 | 1.687 | 1.500 | 1.270 | 59.9% |
+
+At 4K the filter reported 781 MB at full scale, 448 MB at 75%, 294 MB at 60%, 253 MB at 55%
+and 209 MB at 50%. The renderer's own input and output resources are separate.
+
+We measured tone-mapped PSNR for each frame against the clean synthetic scene in
+`devices/vulkan/tests/compare_reference.py`. The table gives the mean drop in dB relative to
+fast mode at 100%, with one sample per pixel and jittered camera motion.
+All columns use the same inputs and requested output per row.
+
+| Input and output | Frames | 75% | 60% | 55% | 50% |
+|---|---:|---:|---:|---:|---:|
+| 960×540 → 1920×1080 | 10 | 0.09 | 0.55 | 0.71 | 0.77 |
+| 320×180 → 640×360 | 32 | 0.16 | 0.75 | 0.94 | 1.06 |
+| 161×91 → 322×182 | 32 | 0.31 | 0.75 | 0.97 | 1.16 |
+| 213×121 → 639×363 | 12 | 0.06 | 0.46 | 0.64 | 0.71 |
+| 427×240 → 640×360 | 8 | 0.18 | 0.50 | 0.50 | 0.50 |
+
+At 60% the largest single-frame loss on these sequences was 1.16 dB. On a stationary 320×180
+input with fresh noise and jitter, clean PSNR after 300 frames was 33.77 dB at full scale,
+33.56 at 75%, 32.78 at 60% and 32.45 at 55%. The 1× output matched full scale exactly.
+These synthetic results do not establish quality or frame times in a game.
+
+The strict linear HDR comparison against the full-resolution PyTorch model fails at 60%.
+On the 161×91 moving input, mean absolute errors were 0.00360 at 1×, 0.05417 at 2× and
+0.05175 at 3×. All 56 frames exceeded the 0.003 limit. The 1× result matches the existing
+fast mode. The 2× and 3× results include a change in spatial detail. This test measures
+agreement with the original output, while the PSNR table measures error against the clean scene.
+
+The reconstruction uses a 4×4 footprint with a bounded cubic correction. Increasing the
+second-difference coefficient from 0.5 to 2.0 improved clean PSNR at 75% by 0.51 dB on the
+320×180 moving sequence. A coefficient of 2.5 scored slightly higher on the same scene.
+We chose 2.0 to limit sharpening on untested content. The filter reads existing FP16
+color history and never stores enlarged pixels in the recurrent state.
+
 ## Temporal reconstruction and direct matrices
 
 On the RTX 5090 with Linux driver 580.178.04, six alternating rounds of `oidnBenchmark` gave these
