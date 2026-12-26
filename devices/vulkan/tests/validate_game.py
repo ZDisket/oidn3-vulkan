@@ -8,7 +8,8 @@ from the source tree in this mode, independent of the model embedded in the libr
 To test an embedded candidate, supply --reference-weights pointing to the full model.
 This comparison needs Python and NumPy. It does not import the training code.
 Use a separate directory per sequence. Inputs follow the make_lite_weights.py NPZ convention.
-Include a linear HDR RGB array named clean at output resolution wherever a reference exists.
+Include a linear HDR RGB array named clean at output resolution in each frame.
+Missing references leave the linear comparison in the CSV but fail the two-limit check.
 The optional display_level scalar defaults to 1 and affects tone mapping only.
 Specify output_size as (height, width) for exact output dimensions, or use upscale (default 2).
 Set reset_history to true on the first frame after a cut.
@@ -222,6 +223,10 @@ def main():
   print(f'Worst RMSE increase over {len(scored)} clean frames was {loss[-1]:.4f}% at {loss[0]}')
   if peak[1] > 8. or loss[-1] > 8.:
     sys.exit('The model exceeded at least one 8% limit.')
+  if len(scored) != len(rows):
+    missing = next(row[0] for row in rows if row[-1] is None)
+    sys.exit(f'Missing clean references on {len(rows) - len(scored)} of {len(rows)} frames, starting at {missing}. '
+             'The RMSE limit could not be checked on every frame.')
 
 
 if __name__ == '__main__':
