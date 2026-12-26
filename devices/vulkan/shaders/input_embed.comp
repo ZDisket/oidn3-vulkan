@@ -172,7 +172,6 @@ void loadParams()
   P.matWeightsPtr    = v[20].zw;
 }
 
-shared uvec2 localDst[PIXELS * OC / 8]; // [pixel][channel] as bytes
 shared uvec2 localPrev[TEMPORAL ? PIXELS : 1]; // warped previous output: [pixel] 4 x FP16
 
 // --------------------------------------------------------------------------------------------------
@@ -427,7 +426,7 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
     return q.x + (q.y << 8) + (q.z << 16) + (q.w << 24) - 0x4b000000u;
   }
 
-  // Loads 16 pixels of input matrix i, or of the rests if IM = 1 and i = 1. A workgroup consists of 2 subgroups with 2 x 16 pixels each.
+  // Each subgroup loads two matrices of 16 pixels. With IM = 1, i = 1 loads the rounding errors.
   #define LOAD_INPUT(m, i, half) \
     HalfInputMat m; \
     coopMatLoad(m, localIn, uint((i * (PIXELS / 16) + int(gl_SubgroupID) * 2 + half) * 128), 8u, \
@@ -482,11 +481,9 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
       accum1 = coopMatMulAdd(hi1, b, accum1); \
     }
 
-  #define STORE_B(o, accum, half, i0, i1, i2, i3) \
-    localDst[((int(gl_SubgroupID) * 2 + half) * 16 + r + i0 * 2) * (OC / 8) + o * 2 + (c >> 1)][c & 1] = \
-      packBytes(vec4(accum[i0], accum[i1], accum[i2], accum[i3]) + bias);
+  #define PACK_B(i) packBytes(vec4(accum0[i], accum0[i + 4], accum1[i], accum1[i + 4]) + bias[i])
 
-  // Matrix o of the output channels of conv_b
+  // A lane has four channels at each of four pixels, packed into one uvec4 of the destination.
   #define CONV_B(o) \
   { \
     HalfAccumMat accum0 = HalfAccumMat(0.0), accum1 = HalfAccumMat(0.0); \
@@ -495,17 +492,16 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
     ADD_B(o, 2, h02, l02, h12, l12) \
     ADD_B(o, 3, h03, l03, h13, l13) \
     const vec4 bias = W[BIAS_B + o * 4 + c]; \
-    STORE_B(o, accum0, 0, 0, 1, 2, 3) \
-    STORE_B(o, accum0, 0, 4, 5, 6, 7) \
-    STORE_B(o, accum1, 1, 0, 1, 2, 3) \
-    STORE_B(o, accum1, 1, 4, 5, 6, 7) \
+    if (dp.x < P.dstW && dp.y < P.dstH) \
+      Quads(P.dst).d[pos + 2u * o * stride] = uvec4(PACK_B(0), PACK_B(1), PACK_B(2), PACK_B(3)) ^ 0x80808080u; \
   }
 
-  // Computes conv_a with ReLU and conv_b for two to four hidden matrices of 16 channels and OC = 32
-  void computeConvs()
+  // Compute conv_a with ReLU, then conv_b for OC = 32 and 2 to 4 hidden matrices of 16 channels.
+  void computeConvs(ivec2 tileBegin)
   {
     Words matWeights = Words(P.matWeightsPtr);
-    const int c = int(gl_SubgroupInvocationID & 3u), r = int(gl_SubgroupInvocationID >> 2);
+    const int c = int(gl_SubgroupInvocationID & 3u);
+    const int px = int(gl_SubgroupID * 8u + (gl_SubgroupInvocationID >> 2));
     const int BIAS_A = (IC + OC) * MC / 4, BIAS_B = BIAS_A + MC / 4;
 
     // x<half of the pixels><matrix of channels>
@@ -518,9 +514,14 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
     CONV_A(1, h01, l01, h11, l11)
     CONV_A(2, h02, l02, h12, l12)
     CONV_A(3, h03, l03, h13, l13)
+    const ivec2 dp = tileBegin / 2 + ivec2(px % (TW / 2), px / (TW / 2));
+    const uint stride = (uint(P.dstH) * uint(P.dstW) * 2u + 3u) & ~3u;
+    const uint pos = uint((dp.y * P.dstW + dp.x) * 2 + (c & 1)) + uint(c >> 1) * stride;
     CONV_B(0)
     CONV_B(1)
   }
+#else
+  shared uvec2 localDst[PIXELS * OC / 8]; // [pixel][channel] as bytes
 #endif
 
 void main()
@@ -618,25 +619,23 @@ void main()
   }
 
 #if defined(COOPMAT_DIRECT)
-  // 2. conv_a with ReLU, and conv_b
-  [[unroll]] for (int i = 0; i < IM; ++i)
+  // Eight 2x2 squares per subgroup. Rows 0, 8, 16 and 24 of the two matrices form the first square.
+  const int dst = (id / TW / 2) * (TW / 2) + (id % TW) / 2;
+  const int row = (dst / 8) * 32 + (id & 1) * 8 + (id / TW & 1) * 16 + dst % 8;
+  [[unroll]] for (int k = 0; k < IM * 8; ++k)
   {
-    [[unroll]] for (int k = 0; k < 8; ++k)
-    {
-      const int n = i * 16 + k * 2; // the bounds are for the compiler
-      const vec4 v = vec4(n     < IC ? x[min(n,     27)] : 0.0,
-                          n + 1 < IC ? x[min(n + 1, 27)] : 0.0, 0.0, 0.0);
-      const vec4 rounded = roundHalf(v);
-      localIn[(i * (PIXELS / 16) + (id >> 4)) * 128 + (id & 15) * 8 + k] = packHalf2x16(rounded.xy);
-      if (IM == 1)
-      {
-        precise const vec4 rest = v - rounded;
-        localIn[(PIXELS / 16 + (id >> 4)) * 128 + (id & 15) * 8 + k] = packHalf2x16(rest.xy);
-      }
-    }
+    const int n = k * 2;
+    const vec4 v = vec4(n     < IC ? x[min(n,     27)] : 0.0,
+                        n + 1 < IC ? x[min(n + 1, 27)] : 0.0, 0.0, 0.0);
+    const vec4 rounded = roundHalf(v);
+    precise const vec2 rest = v.xy - rounded.xy;
+    localIn[(k / 8 * PIXELS + row) * 8 + k % 8] = packHalf2x16(rounded.xy);
+    if (IM == 1)
+      localIn[(PIXELS + row) * 8 + k] = packHalf2x16(rest);
   }
   barrier();
-  computeConvs();
+  storeWarpedPrevOutput(id, tileBegin);
+  computeConvs(tileBegin);
 #else
   // 2. conv_a with ReLU, and conv_b, for 4 output channels at a time, which are 4 independent chains of
   // operations. The fused operations are explicit, as they must be the same in the variants for buffers and
@@ -667,7 +666,6 @@ void main()
     else
       localDst[id * (OC / 8) + (o >> 1)] = uvec2(evenWord, word);
   }
-#endif
   barrier();
   loadParams();
 
@@ -700,4 +698,5 @@ void main()
     Quads(P.dst).d[o]      = uvec4(c0.x, c1.x, c2.x, c3.x) ^ 0x80808080u;
     Quads(P.dst).d[o + 1u] = uvec4(c0.y, c1.y, c2.y, c3.y) ^ 0x80808080u;
   }
+#endif
 }
