@@ -142,15 +142,15 @@ def main():
 
   dtype = np.float32 if args.float_input else np.float16
   os.environ['OIDN_VULKAN_TEMPORAL_SCALE'] = '100'
-  os.environ['OIDN_VULKAN_FLOAT16_INPUT'] = str(int(args.reference_half))
+  # The two devices have different settings. DLLs may cache their own copy of the process environment.
+  os.environ.pop('OIDN_VULKAN_FAST_MODE', None)
+  os.environ.pop('OIDN_VULKAN_FLOAT16_INPUT', None)
   channels = dict(col=3, alb=3, salb=3, rgh=1, z=1, nrm=3, mvzb=3)
   rows = []
   with ExitStack() as devices:
-    os.environ['OIDN_VULKAN_FAST_MODE'] = str(int(args.reference_fast))
-    baseline = Oidn(args.lib_dir)
+    baseline = Oidn(args.lib_dir, fast_mode=args.reference_fast, float16_input=args.reference_half)
     devices.callback(baseline.ReleaseDevice, baseline.device)
-    os.environ['OIDN_VULKAN_FAST_MODE'] = '1'
-    current = Oidn(args.lib_dir)
+    current = Oidn(args.lib_dir, fast_mode=True, float16_input=True)
     devices.callback(current.ReleaseDevice, current.device)
     for directory in args.frames:
       files = sorted(directory.glob('*.npz'))

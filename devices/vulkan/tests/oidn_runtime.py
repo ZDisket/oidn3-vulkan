@@ -16,7 +16,7 @@ FORMATS = {('f', 1): 1, ('f', 2): 2, ('f', 3): 3, ('f', 4): 4, ('h', 1): 257, ('
 
 
 class Oidn:
-  def __init__(self, lib_dir):
+  def __init__(self, lib_dir, *, fast_mode=None, float16_input=None):
     names = ('libOpenImageDenoise.so', 'OpenImageDenoise.dll', 'libOpenImageDenoise.dylib',
              'libOpenImageDenoise3.so', 'OpenImageDenoise3.dll')
     paths = [os.path.join(lib_dir, name) for name in names if os.path.isfile(os.path.join(lib_dir, name))]
@@ -26,21 +26,35 @@ class Oidn:
     p, s, z, f = C.c_void_p, C.c_char_p, C.c_size_t, C.c_float
     for name, res, args in [
         ('NewDevice', p, [C.c_int]), ('CommitDevice', None, [p]), ('ReleaseDevice', None, [p]),
+        ('SetDeviceBool', None, [p, s, C.c_bool]), ('GetDeviceBool', C.c_bool, [p, s]),
         ('GetDeviceError', C.c_int, [p, C.POINTER(s)]), ('NewBuffer', p, [p, z]), ('ReleaseBuffer', None, [p]),
         ('WriteBuffer', None, [p, z, z, p]), ('ReadBuffer', None, [p, z, z, p]),
         ('SetSharedFilterData', None, [p, s, p, z]),
         ('NewFilter', p, [p, s]), ('ReleaseFilter', None, [p]), ('CommitFilter', None, [p]), ('ExecuteFilter', None, [p]),
         ('SetFilterImage', None, [p, s, p, C.c_int, z, z, z, z, z]), ('SetFilterFloat', None, [p, s, f]),
         ('SetFilterFloat2', None, [p, s, f, f]), ('SetFilterBool', None, [p, s, C.c_bool])]:
-      fn = getattr(lib, 'oidn' + name); fn.restype = res; fn.argtypes = args
+      fn = getattr(lib, 'oidn' + name)
+      fn.restype = res
+      fn.argtypes = args
       setattr(self, name, fn)
     self.device = self.NewDevice(self.device_type())
     if not self.device:
       self.check()
       raise ValueError('Failed to create a Vulkan device')
     try:
+      options = [(b'vulkanFastMode', fast_mode), (b'vulkanFloat16Input', float16_input)]
+      for name, value in options:
+        if value is not None:
+          self.SetDeviceBool(self.device, name, value)
+          self.check()
       self.CommitDevice(self.device)
       self.check()
+      for name, value in options:
+        if value is not None:
+          actual = self.GetDeviceBool(self.device, name)
+          self.check()
+          if actual != value:
+            raise ValueError(f'{name.decode()} was overridden. Clear OIDN_VULKAN_* before running the comparison.')
     except BaseException:
       self.ReleaseDevice(self.device)
       raise
