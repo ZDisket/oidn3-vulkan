@@ -59,7 +59,15 @@ There are three implementations with identical output. The fastest one that is k
 **Direct access to the matrices.** On NVIDIA, faster kernels access the elements of the cooperative matrices directly.
 Vulkan does not define which elements an invocation has, so the first commit of a filter runs a small kernel
 (`coopmat_probe.comp`) which checks it. If the driver has another layout, the generic kernels are used. The results are
-bit-identical. They need no other extension or feature. This is only confirmed on the RTX 5090.
+bit-identical. They need no other extension or feature. Direct access has been exercised on the RTX 5090 and RTX 3060.
+
+**Compact tiles.** The direct path selects four-row tiles on small NVIDIA Ampere devices.
+The heuristic checks the NVIDIA device ID range 0x2200–0x25ff and uses
+`VK_NV_shader_sm_builtins` to identify devices with 1–32 SMs. Other devices keep the
+existing tile selection. This choice is independent of the weights and fast arithmetic.
+For an A/B test, set `OIDN_VULKAN_COMPACT=1` or `0` before device creation.
+Leave it unset for normal operation. With `OIDN_VULKAN_PROFILE=1`, look for
+`H4P2Compact` or `H4P2Pyr` in the kernel names to confirm the selected path.
 
 **FP16 input (optional).** With the device parameter `vulkanFloat16Input`, the first two layers use FP16 matrices, as
 Intel's own backend does, which saves another 0.13 ms at 1080p and 0.45 ms at 4K (spatial 0.08 and 0.24). It is off by
@@ -95,7 +103,62 @@ On a separate moving HDR sequence, the mean absolute error in linear RGB at 2x r
 from 0.00287 with exact FP16 input to 0.00299 with fast mode. See
 [vulkan-performance.md](vulkan-performance.md) for timings and the sequence comparison.
 
-**Game mode for temporal upscaling (optional).** Set `vulkanTemporalScale` to an integer percentage
+### Full-resolution game models
+
+For `RTViewportTemporalDenoiseUpscale`, C5d and Y05 reduce channel counts and spatial taps.
+Full is the default. See [model files and provenance](../weights/README.md) for alternatives.
+The input, output and history images keep their original resolution. Each network level also keeps its
+original spatial grid. The model runs on every frame with the same jitter, motion, exposure and reset
+conventions as the full model. It trades some accuracy for speed.
+
+To select C5d for one filter, read `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza` into
+memory. Set the weights before committing the filter and keep the memory alive until releasing it.
+Enable fast mode on the device for the timings in [vulkan-performance.md](vulkan-performance.md).
+
+```cpp
+oidnSetDeviceBool(device, "vulkanFastMode", true);
+oidnCommitDevice(device);
+OIDNFilter filter = oidnNewFilter(device, "RTViewportTemporalDenoiseUpscale");
+oidnSetSharedFilterData(filter, "weights", ptr, byteSize);
+// Bind images, commit the filter and check the device error before the first execution.
+```
+
+For an application with a fixed model, configure a separate build with `-DOIDN_FILTER_RT_GAME=ON`.
+This embeds C5d for **all** temporal viewport filters, including those with fast mode off.
+The option defaults to OFF. Both builds use the original spatial weights. Start a new history when
+changing models. Leave `vulkanTemporalScale` at 100 and clear any environment overrides.
+
+To test the game weights with a default build, save one NPZ file per frame in each sequence directory.
+Supply the noisy images, guides, jitter, output size, history resets and a clean reference at output size.
+See [validate_game.py](../devices/vulkan/tests/validate_game.py) for the input convention.
+
+```sh
+python devices/vulkan/tests/validate_game.py --lib-dir build --aligned-half \
+  --weights weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza --frames sequence1 sequence2 --csv replay.csv
+```
+
+By default the validator compares the game weights with fast arithmetic to the original weights with
+standard arithmetic. Select `--reference-half` or `--reference-fast` to change the original model's
+arithmetic. Select `--candidate-mode half` or `--candidate-mode standard` to change the candidate's
+arithmetic independently. For a game build use `--reference-weights` with the original
+`rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` in place of `--weights` and the game file.
+The validator checks two per-frame limits of 8% for relative RGB difference and the increase
+in tone-mapped RMSE against a clean reference. C5d exceeded a limit on 14 of 244 test frames.
+See the [measured differences](vulkan-performance.md#full-resolution-temporal-models).
+
+The offline converter reproduces **Y05** only. It needs `game-moments.npz`
+from the model validation bundle. The converter checks both inputs and the result by SHA-256. The
+tested Linux environment used Python 3.12.13, NumPy 2.4.6, PyTorch 2.11.0+cu128 and zstandard 0.26.0.
+The converter runs on the CPU. Different math libraries can round differently.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python devices/vulkan/tests/make_game_weights.py \
+  --moments game-moments.npz --output y05.tza
+```
+
+### Optional temporal scaling
+
+This is a separate setting that reduces the network resolution. Set `vulkanTemporalScale` to an integer percentage
 from 50 through 100 before device commit. The default of 100 keeps the full network resolution.
 The scale works independently of fast arithmetic. To enable both on a device with the features above, use
 
@@ -121,7 +184,9 @@ highlights and disocclusions in motion. Scaling can soften details and sharpenin
 Use 100 for comparisons with the original model. The environment variable
 `OIDN_VULKAN_TEMPORAL_SCALE` overrides the device setting at commit.
 
-**Smaller weights.** `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza` makes the temporal filter 3 to 4 % faster
+### Legacy Lite weights
+
+`weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza` makes the temporal filter 3 to 4 % faster
 with cooperative matrices and about 10 % with dot products, and works on all devices. It is
 used only if the application loads the file and passes it before committing the filter:
 

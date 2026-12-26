@@ -620,12 +620,20 @@ Type   Name                                    Default  Description
                                                         the filters about 10% faster on
                                                         some GPUs and changes the output
                                                         slightly
+
+`Bool` `vulkanFastMode`                        `false`  permits FP16 input and approximate
+                                                        arithmetic on supported direct
+                                                        cooperative matrix kernels
+
+`Int`  `vulkanTemporalScale`                    `100`    internal temporal inference scale
+                                                        in percent, from 50 to 100
 ------ --------------------------------------- -------- ---------------------------------
 : Additional parameters supported only by Vulkan devices.
 
-Except for `vulkanFloat16Input`, which can be set for all Vulkan devices, these
-parameters are relevant only for devices created from a `VkDevice` of the
-application, because the library cannot query which features are enabled on it.
+Set `vulkanFloat16Input`, `vulkanFastMode` and `vulkanTemporalScale` before
+committing the device. See the [Vulkan guide](vulkan.md) for accuracy tradeoffs.
+The other parameters describe features enabled on an application-owned
+`VkDevice`. The library cannot query those features after device creation.
 Without them the filters work but are slower. Setting one for a feature that is not
 enabled is an error which only the validation layers report. The optional header
 `oidn_vulkan.h` queries the features, enables them for `vkCreateDevice` and sets
@@ -743,32 +751,36 @@ Name                              Description
 Open Image Denoise supports environment variables for overriding certain
 settings at runtime, which can be useful for debugging and development:
 
-Name                     Description
------------------------- ---------------------------------------------------------------------------
-`OIDN_DEFAULT_DEVICE`    overrides what physical device to use with `OIDN_DEVICE_TYPE_DEFAULT`; can be `cpu`, `sycl`, `cuda`, `hip`, `metal`, `d3d12`, `vulkan`, or a physical device ID
-`OIDN_DEVICE_CPU`        value of 0 disables CPU device support
-`OIDN_DEVICE_SYCL`       value of 0 disables SYCL device support
-`OIDN_DEVICE_CUDA`       value of 0 disables CUDA device support
-`OIDN_DEVICE_HIP`        value of 0 disables HIP device support
-`OIDN_DEVICE_METAL`      value of 0 disables Metal device support
-`OIDN_DEVICE_D3D12`      value of 0 disables Direct3D 12 device support
-`OIDN_DEVICE_VULKAN`     value of 0 disables Vulkan device support
-`OIDN_DEVICE_CPU_AMX`    value of 0 disables AMX support on CPU devices (e.g. for higher precision at the cost of performance)
-`OIDN_NUM_THREADS`       overrides `numThreads` device parameter
-`OIDN_SET_AFFINITY`      overrides `setAffinity` device parameter
-`OIDN_NUM_SUBDEVICES`    overrides number of SYCL sub-devices to use (e.g. for Intel® Data Center GPU Max Series)
-`OIDN_VULKAN_LIBRARY`    path of the Vulkan loader to use instead of the one of the system
-`OIDN_VULKAN_CONV`       overrides the implementation of convolutions on Vulkan devices; can be `coopmat`, `dot`, `int`
-`OIDN_VULKAN_PROFILE`    value of 1 prints the GPU time of each kernel on Vulkan devices when the device is released
-`OIDN_VERBOSE`           overrides `verbose` device parameter
------------------------- ---------------------------------------------------------------------------
+Name                             Description
+-------------------------------- ---------------------------------------------------------------------------
+`OIDN_DEFAULT_DEVICE`            overrides the default device with a device type name or a physical device ID
+`OIDN_DEVICE_CPU`                value of 0 disables CPU device support
+`OIDN_DEVICE_SYCL`               value of 0 disables SYCL device support
+`OIDN_DEVICE_CUDA`               value of 0 disables CUDA device support
+`OIDN_DEVICE_HIP`                value of 0 disables HIP device support
+`OIDN_DEVICE_METAL`              value of 0 disables Metal device support
+`OIDN_DEVICE_D3D12`              value of 0 disables Direct3D 12 device support
+`OIDN_DEVICE_VULKAN`             value of 0 disables Vulkan device support
+`OIDN_DEVICE_CPU_AMX`            set to 0 to disable AMX for higher precision at the cost of speed
+`OIDN_NUM_THREADS`               overrides `numThreads` device parameter
+`OIDN_SET_AFFINITY`              overrides `setAffinity` device parameter
+`OIDN_NUM_SUBDEVICES`            overrides the number of SYCL sub-devices to use
+`OIDN_VULKAN_LIBRARY`            path of the Vulkan loader to use instead of the one of the system
+`OIDN_VULKAN_CONV`               selects `coopmat`, `coopmat-generic`, `dot` or `int` for testing
+`OIDN_VULKAN_COMPACT`            requests compact tiles (1) or disables them (0) on the direct matrix path
+`OIDN_VULKAN_FLOAT16_INPUT`      overrides `vulkanFloat16Input`
+`OIDN_VULKAN_FAST_MODE`          overrides `vulkanFastMode`
+`OIDN_VULKAN_TEMPORAL_SCALE`     overrides `vulkanTemporalScale` (50 to 100)
+`OIDN_VULKAN_PROFILE`            set to 1 to print GPU times for each kernel when the device is released
+`OIDN_VERBOSE`                   overrides `verbose` device parameter
+-------------------------------- ---------------------------------------------------------------------------
 : Environment variables supported by Open Image Denoise.
 
 When built with the advanced `OIDN_DEBUG_TEMPORAL_CAPTURE` CMake option,
 `OIDN_DEBUG_TEMPORAL_CAPTURE=N` retains N input frames per temporal filter in system
 RAM and dumps them at destruction. `OIDN_DEBUG_TEMPORAL_CAPTURE_PATH` selects the
 dump directory (current working directory by default). See [temporal input
-captures](doc/debug_capture.md) for the format and runtime behavior.
+captures](debug_capture.md) for the format and runtime behavior.
 
 
 Buffers

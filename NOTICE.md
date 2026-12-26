@@ -21,4 +21,13 @@ licenses named in its files and in `third-party-programs*.txt`.
 - added `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_lite_i8.tza`, which is derived from Intel's weights (Apache 2.0)
 - left out: `.github`; the submodule `weights` was replaced by its files
 
-The second commit shows these changes.
+The second commit shows the initial port.
+
+## Later changes
+
+- The Vulkan backend adds fast arithmetic, temporal scaling and specialized kernels for smaller models.
+- The core graph, memory planner and viewport filters support these execution paths and game builds.
+- The applications support loading weights and reporting per-frame timings. The exposure test uses a
+  known luminance when checking the transition from manual to automatic exposure.
+- The Y05 and C5d temporal models derive from the original Intel weights. See the
+  [weight descriptions](weights/README.md) for identifiers and provenance.

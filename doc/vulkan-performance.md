@@ -1,7 +1,58 @@
 # Performance of the Vulkan kernels
 
-The kernels are 2 to 3.5 times as fast as the first complete version, with the same accuracy.
-The measurements are kept so that nobody repeats the failed attempts. RTX 5090, driver 580.178.04, GPU ms per image:
+## Full-resolution temporal models
+
+Median GPU milliseconds per denoised frame on Linux with an RTX 5090 and 2× upscaling.
+All runs used the requested output grid for inference and history, with autoexposure and jitter.
+These timings exclude rendering, CPU submission, pipeline creation and presentation.
+
+| Output | Original Full, FP16 | Full fast | Y05 fast | C5d fast before tuning | C5d fast tuned | Tuned C5d p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1920×1080 | 1.250 | 1.112 | 0.905 | 0.725 | 0.661 | 0.666 |
+| 2560×1440 | 2.144 | 1.901 | 1.499 | 1.181 | 1.082 | 1.087 |
+| 3840×2160 | 4.923 | 4.341 | 3.376 | 2.466 | 2.296 | 2.316 |
+
+The first column uses dc2c649 with FP16 input embedding. Full fast, Y05 and untuned C5d used
+the same later runtime. The tuned build embedded the same C5d weights and specialized the
+encoder and fused decoder. At 1080p, C5d also took 0.735 ms at 1× and 0.653 ms at 3×.
+See [model selection](vulkan.md#full-resolution-game-models) and [weight identifiers](../weights/README.md).
+
+### Image quality
+
+We replayed 244 frames from seven Tambora sequences with FP16 inputs, FP32 depth and the
+recorded motion and jitter. The baseline was Full with standard arithmetic. We measured
+absolute RGB differences relative to the RGB magnitude of Full, and compared each model's
+RMSE against the same clean target after tone mapping with `(x / (1 + x))^(1 / 2.2)` for
+nonnegative x. All percentages below are computed per frame before aggregation.
+
+Fast C5d averaged 4.63% RGB difference. Its mean change in clean-target RMSE was −1.03%,
+with a 95th percentile of +5.20%. In the courtyard sequence, the first frame differed by
+11.30% in RGB and frame 2 had a 23.36% increase in RMSE. Twelve frames exceeded 8% RGB
+difference and seven exceeded an 8% increase in RMSE, with five in both groups.
+Y05 passed both limits on all 244 frames. The clips may overlap the training data.
+Check disocclusions, camera stops and history resets on independent sequences before deployment.
+
+### Compact tiles
+
+The RTX 3060 tuning run reported a 14–17% speedup with C5d. The automatic selector uses
+a device and SM count heuristic. Other devices in this range still need testing.
+
+On the RTX 5090 we compared the previous tuned C5d runtime with automatic tile selection and
+forced four-row tiles. Each case ran for four interleaved rounds of 200 frames after 25 warmup
+frames, using fast mode at 2×. The compact path reproduced the previous C5d outputs exactly on
+all 244 captured frames and 48 synthetic frames. Forcing compact tiles increased GPU time on
+this card, so automatic selection keeps the larger tiles.
+
+| Output | Previous C5d (ms) | Automatic (ms) | Forced compact (ms) |
+|---|---:|---:|---:|
+| 1920×1080 | 0.6552 | 0.6559 | 0.7125 |
+| 2560×1440 | 1.0763 | 1.0778 | 1.1538 |
+| 3840×2160 | 2.2412 | 2.2427 | 2.4308 |
+
+## Earlier kernel measurements
+
+These historical measurements compare the first complete backend with subsequent kernel revisions
+using the original model. Times are GPU milliseconds per image on an RTX 5090, driver 580.178.04.
 
 | | 1080p 2x | 4K 2x |
 |---|---|---|
