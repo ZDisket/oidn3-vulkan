@@ -139,13 +139,12 @@ uint getCStride(int h, int w) // of a source, in vectors of 4 words
 // Returns the sum of two sources, saturated to UInt8
 uvec4 addSat(uvec4 a, uvec4 b)
 {
-  a ^= SIGN;
-  b ^= SIGN;
-  uvec4 lo = (a & 0x00ff00ffu) + (b & 0x00ff00ffu);
-  uvec4 hi = ((a >> 8) & 0x00ff00ffu) + ((b >> 8) & 0x00ff00ffu);
-  lo = (lo | (((lo >> 8) & 0x00010001u) * 0xffu)) & 0x00ff00ffu;
-  hi = (hi | (((hi >> 8) & 0x00010001u) * 0xffu)) & 0x00ff00ffu;
-  return (lo | (hi << 8)) ^ SIGN;
+  // The stored high bits are inverted. Add the low seven bits without carry between bytes.
+  // A byte saturates if both original high bits were set, or one was set and the low bits carried.
+  const uvec4 low  = (a & ~SIGN) + (b & ~SIGN);
+  const uvec4 high = ~(a & b) & SIGN;
+  const uvec4 sat  = high & (~(a | b) | low);
+  return (low | high | ((sat >> 7) * 255u)) ^ SIGN;
 }
 
 // Loads the source of the tile with its halo (pixels inner for coalesced single-plane loads)
