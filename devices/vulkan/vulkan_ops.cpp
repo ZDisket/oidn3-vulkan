@@ -7,6 +7,7 @@
 #include "vulkan_texture.h"
 #include "vulkan_coopmat.h"
 #include "core/kpunet_model.h"
+#include <algorithm>
 #include <cstring>
 
 OIDN_NAMESPACE_BEGIN
@@ -81,7 +82,7 @@ OIDN_NAMESPACE_BEGIN
         feConvDstBDesc = padFeatDesc(feConvDstBDesc);
     }
 
-    // Create the pipeline
+    // Choose the kernel and the tile
     const VulkanDevice* device = engine->getVulkanDevice();
     const VkPhysicalDeviceLimits& limits = device->getLimits();
     const VulkanConvPath path = device->getConvPath();
@@ -193,7 +194,7 @@ OIDN_NAMESPACE_BEGIN
       {
         fastMode = engine->isFastModeEnabled();
         pipelineDesc.constants.push_back(uint32_t(fastMode));
-        pipelineDesc.constants.push_back(uint32_t(true)); // see finalize()
+        pipelineDesc.constants.resize(17); // the last two depend on the weights, see finalize()
       }
       pipelineDesc.requireFullSubgroups = true;
       if (config.requireSubgroupSize)
@@ -223,7 +224,6 @@ OIDN_NAMESPACE_BEGIN
     fitsPyramid = isDirect && tileH == 6 && tileW == 16 &&
                   pipelineDesc.constants[0] >= uint32_t(tileH * 2 * tileW) &&
                   getSharedByteSize(tileH, true, true) <= limits.maxComputeSharedMemorySize;
-    pipeline = engine->getPipeline(pipelineDesc);
   }
 
   void VulkanConvBlock::appendConv(std::vector<uint32_t>& consts, std::vector<int8_t>& weights,
@@ -334,6 +334,24 @@ OIDN_NAMESPACE_BEGIN
     std::vector<int8_t> weights;
     hasFloatSums = isDirect;
     appendConv(consts, weights, spatConv, spatConvDesc, 255.f);
+    if (isDirect)
+    {
+      // Trailing blocks of 32 input channels may use only the middle column of the 3x3 kernel.
+      // All 32x32 matrices in both side columns must be zero for every block of output channels.
+      constexpr size_t matrixSize = 32 * 32;
+      const size_t blocks = spatConvDesc.weightDesc.getPaddedI() / 32;
+      size_t full = 0;
+      for (size_t b = 0; b < weights.size() / matrixSize && full < blocks; ++b)
+      {
+        const size_t ib = b / 9 % blocks;
+        if (ib < full || b % 3 == 1)
+          continue;
+        const int8_t* w = weights.data() + b * matrixSize;
+        if (std::any_of(w, w + matrixSize, [](int8_t x) { return x != 0; }))
+          full = ib + 1;
+      }
+      pipelineDesc.constants[15] = uint32_t(blocks - full);
+    }
     if (hasExpdConv())
       appendConv(consts, weights, expdConv, expdConvDesc, 255.f);
     if (hasProjConv())
@@ -373,11 +391,10 @@ OIDN_NAMESPACE_BEGIN
         }
       }
     }
-    if (isDirect && pipelineDesc.constants.back() != uint32_t(hasFloatSums))
-    {
-      pipelineDesc.constants.back() = uint32_t(hasFloatSums);
+    if (isDirect)
+      pipelineDesc.constants[16] = uint32_t(hasFloatSums);
+    if (!fusedWithPyramid)
       pipeline = engine->getPipeline(pipelineDesc);
-    }
 
     const size_t byteSize = consts.size() * sizeof(uint32_t);
     constsBuffer = engine->newBuffer(byteSize, Storage::Device);

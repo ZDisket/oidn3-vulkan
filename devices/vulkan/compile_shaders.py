@@ -129,15 +129,24 @@ def generate_direct_conv(tile_h, parts):
   corr = 'false' if init_corr else 'true' # whether to add them after the products
   macros = ''
   for name, kernel, unroll in (('CONV1', 1, tile_h >= 6), ('PROJ', 1, tile_h > 6), ('CONV3', 3, False)):
+    steps = 'SPAT_STEPS' if kernel == 3 else '((INC) / 32)'
     lines = [f'#define DEFINE_{name}(NAME, CONV, KERNEL, INC, OUTC, WEIGHT, SRC, PAD_SRC, X, Y, W)',
              'void NAME()', '{',
-             f'const int BLOCKS = ((OUTC) + 31) / 32, NUM_PARTS = {parts} * BLOCKS, STEPS = {kernel} * ((INC) / 32);',
+             f'const int BLOCKS = ((OUTC) + 31) / 32, NUM_PARTS = {parts} * BLOCKS, STEPS = {steps};',
              'const int first = int(gl_WorkGroupID.x * 5 + gl_WorkGroupID.y * 7) % STEPS;']
     matrices = [(ky, n) for ky in range(kernel) for n in range(halves)]
+    # A trailing block with zero side weights needs just the step in the middle column.
+    def select_step(step):
+      if kernel == 3:
+        return [f'const bool {step}Full = COLUMN_BLOCKS == 0 || {step} < 3 * FULL_BLOCKS;']
+      return []
+    block = lambda step: f'mix({step} - 2 * FULL_BLOCKS, {step} / 3, {step}Full)' if kernel == 3 else step
+    column = lambda step: f'mix(1, {step} % 3, {step}Full)' if kernel == 3 else '0'
+    lines += select_step('first')
     # Loads the weights of a step. With 2 parts, the part is also the half of the block of output channels.
     load = lambda ob, part, step: [f'next{ky}_{n} = Words4(WEIGHT).d[uint((({ob}) * ((INC) / 32) + ' +
-                                   f'({step}) / {kernel}) * {kernel * kernel * 64} + ' +
-                                   f'(({step}) % {kernel} + {ky * kernel}) * 64 + ' +
+                                   f'{block(step)}) * {kernel * kernel * 64} + ' +
+                                   f'({column(step)} + {ky * kernel}) * 64 + ' +
                                    (f'{n}' if parts == 1 else f'({part}) % 2') + ' * 32) + gl_SubgroupInvocationID];'
                                    for ky, n in matrices]
     lines += [f'uvec4 next{ky}_{n};' for ky, n in matrices]
@@ -152,7 +161,7 @@ def generate_direct_conv(tile_h, parts):
         lines += ['{', f'const ivec4 corr = loadCorr(CONV, c4 + {n * 4});']
         lines += [' '.join(f'accum{y}_{n}[{e}] = corr[{e % 4}];' for e in range(8)) for y in range(rows)] + ['}']
     # Loads the activations of a step, a matrix for each row
-    load_rows = lambda step: [f'{{ const int k = ({step}) % {kernel}, ib = ({step}) / {kernel}, x = 0, y = {y}; ' +
+    load_rows = lambda step: [f'{{ const int k = {column(step)}, ib = {block(step)}, x = 0, y = {y}; ' +
                               f'coopMatLoad(nextRow{y}, SRC, pairIndex(X, Y, ib, W, INC, PAD_SRC), ' +
                               'pixelStride(INC, PAD_SRC), ' +
                               'gl_CooperativeMatrixLayoutRowMajor); }' for y in range(rows + kernel - 1)]
@@ -160,6 +169,7 @@ def generate_direct_conv(tile_h, parts):
     lines += [f'[[{"unroll" if unroll else "dont_unroll"}]] for (int i = 0; i < STEPS; ++i)', '{',
               'const int step = (i + first) % STEPS;',
               'const int nextStep = (step + 1) % STEPS;']
+    lines += select_step('nextStep')
     for ky, n in matrices:
       lines += [f'WeightMat b{ky}_{n};', f'SET_WEIGHTS(b{ky}_{n}, next{ky}_{n})']
     lines += ['const int nextPart = i + 1 < STEPS ? part : part + NUM_SUBGROUPS;',
