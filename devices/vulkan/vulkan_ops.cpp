@@ -150,15 +150,21 @@ OIDN_NAMESPACE_BEGIN
       const int features = hasFeConv() ? feConvDstDesc.getPaddedC() : 0;
       const int featuresB = hasFeConvSplit() ? feConvDstBDesc.getPaddedC() : 0;
       isDirect = engine->isCoopMatDirect() && features + featuresB <= FC / feConvShuffleC;
+      // A contracting pointwise layer leaves subgroups idle in the expansion and feature convolutions.
+      // Use fewer subgroups per tile there. Narrow decoders need both halves of each channel block
+      // in separate subgroups even on small images.
+      const bool contracting = hasProjConv() && EC < OC;
+      const bool narrow = hasUpSrc() && OC == 64 && !hasFeConvSplit();
       int numParts = 1;
       for (int i = 0; i < vkshaders::numConvBlockCoopMatDirect && isDirect; ++i)
       {
-        // The highest tiles are faster only with pooling: the others are of the decoder, whose sources have more
-        // channels. All heights are even, as pooling needs.
+        // Keep the tallest tiles for pooling. Eight rows amortize the contracting decoder's loads.
         const VulkanCoopMatDirectShader& variant = vkshaders::convBlockCoopMatDirect[i];
         if (getSharedByteSize(variant.tileH, true) > limits.maxComputeSharedMemorySize ||
             numSubgroups * variant.parts * config.subgroupSize > maxGroupSize ||
-            (!pool && variant.tileH > 6))
+            (variant.tileH == 8 && !contracting) ||
+            (variant.tileH == 10 && !pool) ||
+            (narrow && variant.parts == 1))
           continue;
         if (pipelineDesc.shader && hasEnoughTiles())
           break;
@@ -173,6 +179,9 @@ OIDN_NAMESPACE_BEGIN
         // The time of a tile matters instead of the throughput: a subgroup for each part
         numSubgroups = max(numSubgroups, min(OC / 32 * numParts, maxGroupSize / config.subgroupSize));
       }
+
+      if (isDirect && contracting && tileH >= 6)
+        numSubgroups = min(numSubgroups, 4);
 
       // A subgroup requantizes two matrices of accumulators at a time
       const size_t accumByteSize = numSubgroups * 2 * config.M * config.N * sizeof(int32_t);
@@ -225,7 +234,7 @@ OIDN_NAMESPACE_BEGIN
     }
 
     fitsPyramid = isDirect && tileH == 6 && tileW == 16 &&
-                  pipelineDesc.constants[0] >= uint32_t(tileH * 2 * tileW) &&
+                  pipelineDesc.constants[0] >= uint32_t(tileH * tileW) &&
                   getSharedByteSize(tileH, true, true) <= limits.maxComputeSharedMemorySize;
   }
 
@@ -381,6 +390,10 @@ OIDN_NAMESPACE_BEGIN
       }
       pipelineDesc.constants[15] = uint32_t(blocks - full);
       pipelineDesc.constants[17] = uint32_t(sides - full);
+
+      // Unroll a short spatial loop only when the accumulators fit alongside the prefetched rows.
+      if (tileH == 10 && full == 0 && blocks == 4 && spatConvDesc.weightDesc.getPaddedO() == 64)
+        pipelineDesc.shader = &vkshaders::convBlockCoopMatDirectH10P2Short;
     }
     if (hasExpdConv())
       appendConv(consts, weights, expdConv, expdConvDesc, 255.f);

@@ -76,13 +76,13 @@ void runFusedPyramid(int id, ivec2 tileBegin)
   }
   barrier();
 
-  // 2. Level 0: up to 16 * (TH*2) pairs (1 pair per thread)
+  // 2. Level 0: up to 16 * (TH*2) pairs (up to two pairs per thread for narrow decoders)
   const int BW = TW;
   const int L0_OFF = 1056;
   const int L1_OFF = 1440;
-  if (id < rows0 * BW)
+  for (int pair = id; pair < rows0 * BW; pair += int(gl_WorkGroupSize.x))
   {
-    const int r = id / BW, x = id % BW;
+    const int r = pair / BW, x = pair % BW;
     const ivec2 q = blockBegin + ivec2(x * 2, r);
     if (q.x <= imageMax.x && q.y <= imageMax.y)
     {
@@ -154,7 +154,7 @@ void runFusedPyramid(int id, ivec2 tileBegin)
       [[unroll]] for (int c = 0; c < PYR_C; ++c)
       {
         const uint pv = pyrPackH(vec2(res[0][c], res[1][c]));
-        const int idx = id * PYR_C + c;
+        const int idx = pair * PYR_C + c;
         localA[L0_OFF + (idx >> 1)][idx & 1] = pv;
         PP.pyramid[0].d[((c * H + q.y) * pitch + q.x) >> 1] = pv;
       }

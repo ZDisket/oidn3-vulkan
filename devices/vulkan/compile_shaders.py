@@ -30,7 +30,10 @@ KERNELS = [
 ] + [
   # Tile heights and numbers of subgroups per block of 32 output channels, see VulkanConvBlock
   (f'convBlockCoopMatDirectH{H}P{P}', 'conv_block_coopmat_direct', ['COOPMAT_DIRECT', f'TILE_H={H}', f'PARTS={P}'])
-  for H, P in ((10, 2), (6, 2), (4, 1), (2, 2))
+  for H, P in ((10, 2), (8, 2), (6, 2), (4, 1), (2, 2))
+] + [
+  ('convBlockCoopMatDirectH10P2Short', 'conv_block_coopmat_direct',
+   ['COOPMAT_DIRECT', 'TILE_H=10', 'PARTS=2', 'SHORT_SPATIAL']),
 ] + [
   ('convBlockCoopMatDirectH6P2Pyr' + ('Texture' if texture else ''), 'conv_block_coopmat_direct',
    ['COOPMAT_DIRECT', 'TILE_H=6', 'PARTS=2', 'FUSED_PYR'] + (['TEXTURE'] if texture else []))
@@ -123,12 +126,12 @@ def generate_conv(M, K, N, tile_h):
 #
 # The accumulators begin with the corrections, which saves an addition for each of them. Only the highest tiles add them
 # after the products, as they are 50 % slower otherwise.
-def generate_direct_conv(tile_h, parts):
+def generate_direct_conv(tile_h, parts, short_spatial):
   rows, halves = tile_h, 2 // parts
   init_corr = tile_h <= 6
   corr = 'false' if init_corr else 'true' # whether to add them after the products
   macros = ''
-  for name, kernel, unroll in (('CONV1', 1, tile_h >= 6), ('PROJ', 1, tile_h > 6), ('CONV3', 3, False)):
+  for name, kernel, unroll in (('CONV1', 1, tile_h >= 6), ('PROJ', 1, tile_h > 6), ('CONV3', 3, short_spatial)):
     steps = 'SPAT_STEPS' if kernel == 3 else '((INC) / 32)'
     lines = [f'#define DEFINE_{name}(NAME, CONV, KERNEL, INC, OUTC, WEIGHT, SRC, PAD_SRC, X, Y, W)',
              'void NAME()', '{',
@@ -174,7 +177,7 @@ def generate_direct_conv(tile_h, parts):
       lines += [f'WeightMat b{ky}_{n};', f'SET_WEIGHTS(b{ky}_{n}, next{ky}_{n})']
     lines += ['const int nextPart = i + 1 < STEPS ? part : part + NUM_SUBGROUPS;',
               f'const int nextOb = nextPart / {parts} % BLOCKS;']
-    # Only unrolled pointwise convolutions can skip the last prefetch without a branch.
+    # Only unrolled convolutions can skip the last prefetch without a branch.
     prefetch = load('nextOb', 'nextPart', 'nextStep')
     if unroll:
       prefetch = ['if (i + 1 < STEPS || NUM_PARTS > NUM_SUBGROUPS) {'] + prefetch + ['}']
@@ -262,7 +265,7 @@ def main():
           f.write(generate_conv(*(int(values[v]) for v in ('COOPMAT_M', 'COOPMAT_K', 'COOPMAT_N', 'TILE_H'))))
       if 'PARTS' in values:
         with open(os.path.join(tmp, 'conv_coopmat_direct.glsl'), 'w') as f:
-          f.write(generate_direct_conv(int(values['TILE_H']), int(values['PARTS'])))
+          f.write(generate_direct_conv(int(values['TILE_H']), int(values['PARTS']), 'SHORT_SPATIAL' in defines))
       run([args.glslang, '-V', '--target-env', 'vulkan1.2', '-I' + os.path.join(ROOT, 'shaders'), '-I' + tmp] +
           ['-D' + d for d in defines] + [os.path.join(ROOT, 'shaders', source + '.comp'), '-o', spv])
       if args.spirv_opt:
@@ -278,7 +281,7 @@ def main():
       for i in range(0, len(words), 10):
         out.append('  ' + ' '.join(f'0x{w:08x},' for w in words[i : i + 10]))
       out.append('};')
-      is_table = 'TILE_H' in values and 'FUSED_PYR' not in defines
+      is_table = 'TILE_H' in values and 'FUSED_PYR' not in defines and 'SHORT_SPATIAL' not in defines
       prefix = 'static ' if is_table else ''
       out.append(f'{prefix}const VulkanShader {name} = {{"{name}", {name}Code, sizeof({name}Code)}};')
       out.append('')
@@ -286,7 +289,7 @@ def main():
       if 'COOPMAT' in defines:
         coopmat.append(f"  {{{values['COOPMAT_M']}, {values['COOPMAT_K']}, {values['COOPMAT_N']}, "
                        f"{values['TILE_H']}, &{name}}},")
-      if 'PARTS' in values and 'FUSED_PYR' not in defines:
+      if 'PARTS' in values and is_table:
         direct.append(f"  {{{values['TILE_H']}, {values['PARTS']}, &{name}}},")
   out += ['const VulkanCoopMatShader convBlockCoopMat[] = {'] + coopmat + ['};',
           f'const int numConvBlockCoopMat = {len(coopmat)};', '',
