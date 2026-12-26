@@ -475,8 +475,10 @@ OIDN_NAMESPACE_BEGIN
       throw std::invalid_argument("unsupported number of denoised image channels");
 
     const VulkanDevice* device = engine->getVulkanDevice();
+    const int MC = weightADesc.getO();
     isFloat16 = device->isFloat16InputEnabled() && device->getCoopMatConfig().hasFloat16 &&
-                weightADesc.getO() == 64 && weightBDesc.getO() == 32 && engine->isCoopMatDirect(true);
+                (MC == 32 || MC == 48 || MC == 64) && weightBDesc.getO() == 32 &&
+                engine->isCoopMatDirect(true);
 
     fastMode = isFloat16 && engine->isFastModeEnabled();
     if (temporal && fastMode)

@@ -447,6 +447,7 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
   // Matrix o of the output channels of conv_a, for 2 x 16 pixels
   #define CONV_A(o, hi0, lo0, hi1, lo1) \
     HalfInputMat hi0, lo0, hi1, lo1; \
+    if (o * 16 < MC) \
     { \
       HalfAccumMat accum0 = HalfAccumMat(0.0), accum1 = HalfAccumMat(0.0); \
       if (IM > 1) \
@@ -472,11 +473,14 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
 
   // Adds the products of matrix i of the input channels of conv_b
   #define ADD_B(o, i, hi0, lo0, hi1, lo1) \
-    LOAD_HALF_WEIGHTS(b, matWeights, uint((4 * IM + o * 4 + i) * 32)) \
-    if (!FAST_MODE) accum0 = coopMatMulAdd(lo0, b, accum0); \
-    accum0 = coopMatMulAdd(hi0, b, accum0); \
-    if (!FAST_MODE) accum1 = coopMatMulAdd(lo1, b, accum1); \
-    accum1 = coopMatMulAdd(hi1, b, accum1);
+    if (i * 16 < MC) \
+    { \
+      LOAD_HALF_WEIGHTS(b, matWeights, uint(((IM + o) * (MC / 16) + i) * 32)) \
+      if (!FAST_MODE) accum0 = coopMatMulAdd(lo0, b, accum0); \
+      accum0 = coopMatMulAdd(hi0, b, accum0); \
+      if (!FAST_MODE) accum1 = coopMatMulAdd(lo1, b, accum1); \
+      accum1 = coopMatMulAdd(hi1, b, accum1); \
+    }
 
   #define STORE_B(o, accum, half, i0, i1, i2, i3) \
     localDst[((int(gl_SubgroupID) * 2 + half) * 16 + r + i0 * 2) * (OC / 8) + o * 2 + (c >> 1)][c & 1] = \
@@ -497,7 +501,7 @@ void storeWarpedPrevOutput(int id, ivec2 tileBegin)
     STORE_B(o, accum1, 1, 4, 5, 6, 7) \
   }
 
-  // Computes conv_a with ReLU and conv_b from localIn to localDst, for MC = 64 and OC = 32
+  // Computes conv_a with ReLU and conv_b for two to four hidden matrices of 16 channels and OC = 32
   void computeConvs()
   {
     Words matWeights = Words(P.matWeightsPtr);
