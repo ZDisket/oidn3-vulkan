@@ -7,6 +7,7 @@
 #include "utils/image_buffer.h"
 #include "utils/device_info.h"
 #include "utils/random.h"
+#include "utils/weights.h"
 #if defined(OIDN_TEXTURE)
   #include "utils/texture_context.h"
 #endif
@@ -46,6 +47,7 @@ void printUsage()
   std::cout << "Intel(R) Open Image Denoise - Benchmark" << std::endl;
   std::cout << "usage: oidnBenchmark [-d/--device [0-9]+|default|cpu|sycl|cuda|hip|metal|d3d12|vulkan]" << std::endl
             << "                     [-r/--run regex] [-n times_to_run]" << std::endl
+            << "                     [-w/--weights weights.tza]" << std::endl
             << "                     [-s/--size out_width out_height] [-u/--upscale factor]" << std::endl
             << "                        (--size is the OUTPUT resolution; temporal input = output/upscale;" << std::endl
             << "                         without --upscale the temporal filter is benchmarked at 1x/2x/3x)" << std::endl
@@ -190,12 +192,14 @@ void initMotionSmooth(ImageBuffer& image, Random& rng)
 }
 
 // Runs a benchmark and returns the total runtime
-double runBenchmark(DeviceRef& device, const Benchmark& bench)
+double runBenchmark(DeviceRef& device, const Benchmark& bench, std::vector<char>& weights)
 {
   std::cout << bench.name << " ..." << std::flush;
 
   // Initialize the filter and the buffers
   FilterRef filter = device.newFilter(bench.filter.c_str());
+  if (!weights.empty())
+    filter.setData("weights", weights.data(), weights.size());
   Random rng;
 
 #if defined(OIDN_TEXTURE)
@@ -438,6 +442,7 @@ int main(int argc, char* argv[])
   DeviceType deviceType = DeviceType::Default;
   PhysicalDeviceRef physicalDevice;
   std::string run = ".*";
+  std::vector<char> weights;
   int numThreads = -1;
   int setAffinity = -1;
   int verbose = -1;
@@ -458,6 +463,8 @@ int main(int argc, char* argv[])
       }
       else if (opt == "r" || opt == "run")
         run = args.getNextValue();
+      else if (opt == "w" || opt == "weights")
+        weights = loadWeights(args.getNextValue());
       else if (opt == "n")
       {
         numRuns = args.getNextValue<int>();
@@ -617,7 +624,7 @@ int main(int argc, char* argv[])
           std::this_thread::sleep_for(std::chrono::seconds(sleepTime));
         }
 
-        prevBenchTime = runBenchmark(device, bench);
+        prevBenchTime = runBenchmark(device, bench, weights);
       }
     }
   }

@@ -12,6 +12,7 @@ set(OIDN_UTILS_SOURCES
   image_io.h
   image_io.cpp
   random.h
+  weights.h
 )
 
 if(NOT OIDN_API_NAMESPACE)

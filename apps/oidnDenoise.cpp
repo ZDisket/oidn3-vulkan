@@ -6,6 +6,7 @@
 #include "utils/arg_parser.h"
 #include "utils/image_io.h"
 #include "utils/device_info.h"
+#include "utils/weights.h"
 #if defined(OIDN_TEXTURE)
   #include "utils/texture_context.h"
 #endif
@@ -81,21 +82,6 @@ bool progressCallback(void* userPtr, double n)
 {
   std::cout << "\rDenoising " << int(n * 100.) << "% " << std::flush;
   return !isCancelled;
-}
-
-std::vector<char> loadFile(const std::string& filename)
-{
-  std::ifstream file(filename, std::ios::binary);
-  if (file.fail())
-    throw std::runtime_error("cannot open file: '" + filename + "'");
-  file.seekg(0, file.end);
-  const size_t size = file.tellg();
-  file.seekg(0, file.beg);
-  std::vector<char> buffer(size);
-  file.read(buffer.data(), size);
-  if (file.fail())
-    throw std::runtime_error("error reading from file: '" + filename + "'");
-  return buffer;
 }
 
 // --- Image sequence support (FFmpeg-style frame index placeholders) -------------------------------
@@ -433,7 +419,7 @@ int main(int argc, char* argv[])
     if (!weightsFilename.empty())
     {
       std::cout << "Loading filter weights" << std::endl;
-      weights = loadFile(weightsFilename);
+      weights = loadWeights(weightsFilename);
     }
 
     // ---- Create the filter once and set the static (non-per-frame) parameters ------------------
