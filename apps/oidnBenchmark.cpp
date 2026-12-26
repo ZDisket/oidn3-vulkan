@@ -35,6 +35,7 @@ int formatChannels = 3; // channel count requested via -t
 Storage bufferStorage = Storage::Device; // maximize performance by default
 bool bufferCopy = false; // include copying between host and device in the measurements
 int numRuns = 0;
+bool printFrameTimes = false;
 //int maxMemoryMB = -1;
 bool inplace = false;
 #if defined(OIDN_TEXTURE)
@@ -46,7 +47,7 @@ void printUsage()
 {
   std::cout << "Intel(R) Open Image Denoise - Benchmark" << std::endl;
   std::cout << "usage: oidnBenchmark [-d/--device [0-9]+|default|cpu|sycl|cuda|hip|metal|d3d12|vulkan]" << std::endl
-            << "                     [-r/--run regex] [-n times_to_run]" << std::endl
+            << "                     [-r/--run regex] [-n times_to_run] [--frame-times]" << std::endl
             << "                     [-w/--weights weights.tza]" << std::endl
             << "                     [-s/--size out_width out_height] [-u/--upscale factor]" << std::endl
             << "                        (--size is the OUTPUT resolution; temporal input = output/upscale;" << std::endl
@@ -361,6 +362,9 @@ double runBenchmark(DeviceRef& device, const Benchmark& bench, std::vector<char>
   }
 
   // Benchmark loop
+  std::vector<double> frameTimes;
+  if (printFrameTimes)
+    frameTimes.resize(numBenchmarkRuns);
   Timer timer;
   Timer asyncTimer;
   double totalAsyncTime = 0;
@@ -375,6 +379,8 @@ double runBenchmark(DeviceRef& device, const Benchmark& bench, std::vector<char>
     executeFilterAsync();
     totalAsyncTime += asyncTimer.query();
     device.sync();
+    if (printFrameTimes)
+      frameTimes[i] = asyncTimer.query();
   }
 
   #ifdef VTUNE
@@ -388,6 +394,14 @@ double runBenchmark(DeviceRef& device, const Benchmark& bench, std::vector<char>
   std::cout << " " << avgTime * 1000 << " msec/image"
             << " (host " << avgAsyncTime * 1000 << " msec/image)"
             << std::endl;
+  if (printFrameTimes)
+  {
+    // Emit the synchronized elapsed times after measurement so output cannot delay the next frame.
+    std::cout << "Frame times (ms)";
+    for (double time : frameTimes)
+      std::cout << " " << time * 1000;
+    std::cout << std::endl;
+  }
 
   return totalTime;
 }
@@ -465,6 +479,8 @@ int main(int argc, char* argv[])
         run = args.getNextValue();
       else if (opt == "w" || opt == "weights")
         weights = loadWeights(args.getNextValue());
+      else if (opt == "frame-times")
+        printFrameTimes = true;
       else if (opt == "n")
       {
         numRuns = args.getNextValue<int>();
