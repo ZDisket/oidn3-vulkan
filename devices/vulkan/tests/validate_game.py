@@ -48,13 +48,61 @@ def measure(reference, result, clean, level):
   return difference, before, after, ratio(after - before, before)
 
 
+# Five aligned half3 planes, roughness in the padding of the normal, then linear FP32 depth.
+# The filter sees one input buffer. The aligned half3 output uses a separate buffer.
+FLOAT, HALF, HALF3_ALIGNED = 1, 257, 261
+
+
+def pack_half(frame):
+  height, width, _ = frame['col'].shape
+  count = width * height
+  packet = np.empty(44 * count, dtype=np.uint8)
+  planes = packet[:40 * count].view(np.float16).reshape(5, height, width, 4)
+  planes[..., 3] = 0
+  for i, key in enumerate(('col', 'alb', 'salb', 'nrm', 'mvzb')):
+    planes[i, ..., :3] = frame[key]
+  planes[3, ..., 3] = frame['rgh'][..., 0]
+  packet[40 * count:].view(np.float32)[:] = frame['z'].reshape(-1)
+  layout = [(name, fmt, width, height, offset, stride, width * stride) for name, fmt, offset, stride in (
+    (b'color', HALF3_ALIGNED, 0, 8), (b'diffuseAlbedo', HALF3_ALIGNED, 8 * count, 8),
+    (b'specularAlbedo', HALF3_ALIGNED, 16 * count, 8),
+    (b'normal', HALF3_ALIGNED, 24 * count, 8), (b'roughness', HALF, 24 * count + 6, 8),
+    (b'motion', HALF3_ALIGNED, 32 * count, 8), (b'depth', FLOAT, 40 * count, 4))]
+  return packet, tuple(layout)
+
+
+def run_aligned(filt, packet, layout, size, jitter):
+  oidn = filt.oidn
+  height, width = size
+  output = np.empty((height, width, 4), dtype=np.float16)
+  if not filt.buffers:
+    filt.buffers['input'] = oidn.NewBuffer(oidn.device, packet.nbytes)
+    filt.buffers['output'] = oidn.NewBuffer(oidn.device, output.nbytes)
+    oidn.check()
+    for name, *params in layout:
+      oidn.SetFilterImage(filt.filter, name, filt.buffers['input'], *params)
+    oidn.SetFilterImage(filt.filter, b'output', filt.buffers['output'], HALF3_ALIGNED, width, height, 0, 8, 8 * width)
+    oidn.check()
+  oidn.WriteBuffer(filt.buffers['input'], 0, packet.nbytes, packet.ctypes.data)
+  oidn.SetFilterFloat2(filt.filter, b'jitterOffset', *jitter)
+  oidn.CommitFilter(filt.filter)
+  oidn.check()
+  oidn.ExecuteFilter(filt.filter)
+  oidn.check()
+  oidn.ReadBuffer(filt.buffers['output'], 0, output.nbytes, output.ctypes.data)
+  oidn.check()
+  return output[..., :3].astype(np.float32)
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--lib-dir', required=True)
   parser.add_argument('--weights', required=True)
   parser.add_argument('--frames', type=Path, required=True, nargs='+')
   parser.add_argument('--csv', type=Path, required=True)
-  parser.add_argument('--float-input', action='store_true', help='use FP32 images instead of FP16')
+  formats = parser.add_mutually_exclusive_group()
+  formats.add_argument('--aligned-half', action='store_true', help='pack inputs into one aligned FP16 buffer')
+  formats.add_argument('--float-input', action='store_true', help='use FP32 images instead of FP16')
   parser.add_argument('--reference-fast', action='store_true', help='also enable fast mode on the full model')
   args = parser.parse_args()
   from compare_reference import LibraryFilter, Oidn
@@ -96,7 +144,7 @@ def main():
                   raise ValueError(f'NaN depth in {path}')
               elif not np.isfinite(data).all():
                 raise ValueError(f'Non-finite {key} in {path}')
-              elif key != 'mvzb' and dtype == np.float16 and np.abs(data).max() > np.finfo(dtype).max:
+              elif dtype == np.float16 and (key != 'mvzb' or args.aligned_half) and np.abs(data).max() > 65504:
                 raise ValueError(f'{key} does not fit in FP16 in {path}')
             jitter = tuple(record['jitter'].reshape(2))
             scale = float(np.asarray(record.get('upscale', 2.)).item())
@@ -111,8 +159,13 @@ def main():
           if locked_shape and locked_shape != shape:
             raise ValueError(f'Resolution changed in {directory}. Start a separate sequence.')
           locked_shape = shape
-          a = before(frame, size, jitter, None, dtype)
-          b = after(frame, size, jitter, None, dtype)
+          if args.aligned_half:
+            packet, layout = pack_half(frame)
+            a = run_aligned(before, packet, layout, size, jitter)
+            b = run_aligned(after, packet, layout, size, jitter)
+          else:
+            a = before(frame, size, jitter, None, dtype)
+            b = after(frame, size, jitter, None, dtype)
           rows.append((str(path), *measure(a, b, clean, level)))
 
   with args.csv.open('w', newline='') as output:

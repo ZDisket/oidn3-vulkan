@@ -119,8 +119,12 @@ FORMATS = {('f', 1): 1, ('f', 2): 2, ('f', 3): 3, ('f', 4): 4, ('h', 1): 257, ('
 
 class Oidn:
   def __init__(self, lib_dir):
-    names = [n for n in os.listdir(lib_dir) if n in ('libOpenImageDenoise.so', 'OpenImageDenoise.dll', 'libOpenImageDenoise.dylib')]
-    self.lib = lib = C.CDLL(os.path.join(lib_dir, names[0]))
+    names = ('libOpenImageDenoise.so', 'OpenImageDenoise.dll', 'libOpenImageDenoise.dylib',
+             'libOpenImageDenoise3.so', 'OpenImageDenoise3.dll')
+    paths = [os.path.join(lib_dir, name) for name in names if os.path.isfile(os.path.join(lib_dir, name))]
+    if len(paths) != 1:
+      raise ValueError(f'Expected one OIDN library in {lib_dir}')
+    self.lib = lib = C.CDLL(paths[0])
     p, s, z, f = C.c_void_p, C.c_char_p, C.c_size_t, C.c_float
     for name, res, args in [
         ('NewDevice', p, [C.c_int]), ('CommitDevice', None, [p]), ('ReleaseDevice', None, [p]),
