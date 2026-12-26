@@ -43,15 +43,15 @@ widths = {
 }
 stencils = [
   ([
-    0, 1, 4, 5, 7, 9, 11, 12, 16, 19, 20, 21, 22, 23, 26, 27, 2, 3, 6, 8, 10, 13, 14, 15, 17, 18, 24, 25,
-    28, 29, 30, 31
-  ], 16, 16),
+    0, 1, 4, 9, 11, 12, 20, 23, 7, 5, 16, 19, 21, 28, 27, 14, 22, 2, 3, 6, 8, 10, 13, 15, 17, 18, 24, 25,
+    26, 29, 30, 31
+  ], 8, 8),
   ([
     6, 8, 10, 11, 12, 13, 16, 20, 22, 23, 28, 29, 31, 37, 40, 43, 44, 47, 49, 55, 62, 66, 70, 71, 74, 77,
     83, 84, 86, 87, 94, 95, 72, 42, 85, 5, 26, 54, 93, 33, 63, 32, 56, 73, 18, 89, 50, 61, 3, 51, 82, 36,
     24, 69, 1, 15, 46, 39, 57, 45, 91, 79, 92, 64, 75, 7, 17, 48, 58, 78, 60, 38, 2, 65, 9, 67, 53, 59, 35,
     14, 4, 25, 27, 88, 68, 30, 90, 21, 81, 34, 41, 0, 80, 76, 19, 52
-  ], 96, 64),
+  ], 96, 32),
 ]
 
 
@@ -102,7 +102,7 @@ def reorder(tensors, key, order):
 def compress_embedding(tensors, moments):
   """Retain selected ReLU channels and fold the rest into a low-rank linear subspace."""
   keep = np.array([
-    0, 5, 6, 8, 11, 12, 24, 25, 26, 27, 28, 37, 40, 47, 53, 56, 59
+    0, 5, 8, 11, 12, 24, 25, 26, 27, 33, 37, 40, 47, 53, 56, 59
   ])
   basis = moments['basis']
   # The trailing features are affine functions of the normalized inputs. Shift them
@@ -149,7 +149,9 @@ def convert(tensors, moments):
     codes = fold(tensors, key, moments[key], keep)
     tensors[key + '.weight'] = codes[:, :, None, None]
 
-  # Keep the middle column for selected 3x3 input channels and all nine taps for the others.
+  # In each layer, a channel uses nine taps, a five-tap cross, or the middle column.
+  # Preserve all four pixel phases of each channel in the first skip connection.
+  cross = ({'enc': 8, 'dec': 8}, {'enc': 0, 'dec': 32})
   # Rearrange matching inputs and outputs together, including both sides of the skip connection.
   for level, (indices, enc, dec) in enumerate(stencils):
     repeat = 4 if level == 0 else 1
@@ -159,8 +161,10 @@ def convert(tensors, moments):
       original = tensors[key + '.weight']
       if full < len(indices):
         positions = np.arange(len(order) * 9).reshape(len(order), 3, 3)
-        drop = positions[order[full * repeat:]][:, :, (0, 2)]
-        keep = np.delete(positions.ravel(), drop.ravel())
+        stop = full + cross[level][stage]
+        corners = positions[order[full * repeat:stop * repeat], ::2, ::2]
+        sides = positions[order[stop * repeat:], :, ::2]
+        keep = np.delete(positions.ravel(), np.concatenate([corners.ravel(), sides.ravel()]))
         sparse = np.zeros_like(original)
         sparse.reshape(len(sparse), -1)[:, keep] = fold(tensors, key, moments[key], keep)
         tensors[key + '.weight'] = sparse
@@ -196,7 +200,7 @@ def write(output, moments):
     with tza.Writer(str(converted)) as writer:
       for key, value in tensors.items():
         writer.write(key, torch.from_numpy(np.ascontiguousarray(value)), source[key][1])
-    expected = 'e6bc8c49c589afc22f4e50b001f9bafb6399e6af98defdfdb256224292c1b43f'
+    expected = '1566ad1d56e8518d9b8d163b351b01d2bac2459479afe9b07491e7abf079a555'
     if hashlib.sha256(converted.read_bytes()).hexdigest() != expected:
       raise ValueError('Conversion did not reproduce the game model. Check the dependencies in doc/vulkan.md')
     converted.replace(output)
@@ -207,7 +211,7 @@ def main():
   parser.add_argument('--moments', type=Path, required=True, help='frozen calibration statistics (NPZ)')
   parser.add_argument('--output', type=Path, required=True, help='destination TZA')
   args = parser.parse_args()
-  expected = '2bfb0c7dcb66615e627108102ed0fd17fe1dc2ae066a865b4a80605d17c236b3'
+  expected = 'a8966ddea7a2f9b8f471330406ab836d9c9cec0940c8a900843d3e14a35ab6cf'
   if hashlib.sha256(args.moments.read_bytes()).hexdigest() != expected:
     sys.exit('Unexpected calibration data')
   if args.output.exists() and args.moments.samefile(args.output):
