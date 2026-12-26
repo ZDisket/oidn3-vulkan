@@ -7,7 +7,7 @@
 # the same weights, on a noisy ray traced animation generated here. The other tests only check that the
 # results are consistent with each other, so run this one too after changing a kernel:
 #
-#   python3 compare_reference.py --lib-dir <directory of the built library> [--save DIR]
+#   python3 compare_reference.py --lib-dir <directory of the built library> [--temporal-weights FILE] [--save DIR]
 #
 # Needs PyTorch, NumPy, and zstandard. The reference computes the network in FP64 and stores nothing in
 # FP16, so the outputs are not identical: rounding the inputs of the network to FP16 as the library does
@@ -126,6 +126,7 @@ class Oidn:
         ('NewDevice', p, [C.c_int]), ('CommitDevice', None, [p]), ('ReleaseDevice', None, [p]),
         ('GetDeviceError', C.c_int, [p, C.POINTER(s)]), ('NewBuffer', p, [p, z]), ('ReleaseBuffer', None, [p]),
         ('WriteBuffer', None, [p, z, z, p]), ('ReadBuffer', None, [p, z, z, p]),
+        ('SetSharedFilterData', None, [p, s, p, z]),
         ('NewFilter', p, [p, s]), ('ReleaseFilter', None, [p]), ('CommitFilter', None, [p]), ('ExecuteFilter', None, [p]),
         ('SetFilterImage', None, [p, s, p, C.c_int, z, z, z, z, z]), ('SetFilterFloat', None, [p, s, f]),
         ('SetFilterFloat2', None, [p, s, f, f]), ('SetFilterBool', None, [p, s, C.c_bool])]:
@@ -146,12 +147,20 @@ class Oidn:
       sys.exit('Error: ' + message.value.decode())
 
 class LibraryFilter:
-  def __init__(self, oidn, temporal):
+  def __init__(self, oidn, temporal, weights=None):
     self.oidn = oidn
     self.temporal = temporal
+    if weights is not None:
+      with open(weights, 'rb') as f:
+        self.weights = f.read() # shared until the filter is released
+      if not self.weights:
+        raise ValueError(f'Empty weights file {weights}')
     self.filter = oidn.NewFilter(oidn.device, b'RTViewportTemporalDenoiseUpscale' if temporal else b'RTViewportSpatialDenoise')
     oidn.check()
     self.buffers = {}
+    if weights is not None:
+      oidn.SetSharedFilterData(self.filter, b'weights', self.weights, len(self.weights))
+      oidn.check()
 
   def set_image(self, name, image):
     o = self.oidn
@@ -212,12 +221,12 @@ def block_forward(self, x):
   return fe if self.expd_conv is not None and self.proj_conv is None else (out, fe)
 
 class ReferenceFilter:
-  def __init__(self, temporal, device):
+  def __init__(self, temporal, device, weights=None):
     LSQ.forward = lsq_forward
     ConvBlock.forward = block_forward
     self.temporal, self.device = temporal, device
     name = 'rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza' if temporal else 'rtvsd_col_alb_nrm_i8.tza'
-    reader = tza.Reader(os.path.join(ROOT, 'weights', name))
+    reader = tza.Reader(weights if weights is not None else os.path.join(ROOT, 'weights', name))
     index = reader.get_indices()
     load = lambda n: torch.as_tensor(np.array(reader[index[n]][0])).double()
 
@@ -240,11 +249,19 @@ class ReferenceFilter:
           if key + '.weight' not in index:
             continue
           weight, bias = load(key + '.weight'), load(key + '.bias')
+          if weights is None:
+            assert conv.weight.shape == weight.shape, key
+          else:
+            # External weights may change channel counts while keeping the kernel dimensions.
+            if weight.ndim != 4 or weight.shape[2:] != conv.weight.shape[2:] or bias.shape != weight.shape[:1]:
+              raise ValueError(f'Invalid weight or bias shape for {key}')
+            conv.out_channels, conv.in_channels = weight.shape[:2]
           if isinstance(conv, QConv2d):
             scale = load(key + '.scale').reshape(-1, 1, 1, 1)
+            if len(scale) != conv.out_channels:
+              raise ValueError(f'Invalid scale shape for {key}')
             conv.weight_quantizer.step_size.data = scale
             weight = weight * scale
-          assert conv.weight.shape == weight.shape, key
           conv.weight.data = weight
           conv.bias.data = bias
           if key + '.residual_scale' in index:
@@ -290,6 +307,7 @@ def main():
   parser = argparse.ArgumentParser(description='Compares the library with the PyTorch reference')
   parser.add_argument('--lib-dir', required=True)
   parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu', help='of PyTorch')
+  parser.add_argument('--temporal-weights', help='TZA file for both implementations of the temporal filter')
   parser.add_argument('--frames', type=int, default=8)
   parser.add_argument('--save', help='directory for PNG images')
   parser.add_argument('--min-psnr', type=float, default=55., help='required agreement in dB')
@@ -319,7 +337,9 @@ def main():
     cases = [cases[int(i)] for i in args.cases.split(',')]
   for temporal, W, H, upscale, dtype, near in cases:
     OW, OH = int(W * upscale), int(H * upscale)
-    lib, ref = LibraryFilter(oidn, temporal), ReferenceFilter(temporal, args.device)
+    weights = args.temporal_weights if temporal else None
+    lib = LibraryFilter(oidn, temporal, weights)
+    ref = ReferenceFilter(temporal, args.device, weights)
     prev_exposure = None
     for t in range(args.frames if temporal else 1):
       jitter = (halton(t + 1, 2) - 0.5, halton(t + 1, 3) - 0.5) if temporal else (0., 0.)

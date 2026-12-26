@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+## SPDX-License-Identifier: Apache-2.0
+
+"""Compare a compressed model with the full model on frame captures at identical resolution.
+
+Use a separate directory per sequence. Inputs follow the make_lite_weights.py NPZ convention.
+Include a linear HDR RGB array named clean at output resolution wherever a reference exists.
+The optional display_level scalar defaults to 1 and affects tone mapping only.
+"""
+
+import argparse
+from contextlib import ExitStack
+import csv
+import os
+from pathlib import Path
+import sys
+
+import numpy as np
+
+
+def ratio(value, reference):
+  if reference == 0:
+    return 0. if value == 0 else float('inf')
+  return 100. * value / reference
+
+
+def measure(reference, result, clean, level):
+  if result.shape != reference.shape:
+    raise ValueError('The output resolution changed')
+  if not (np.isfinite(reference).all() and np.isfinite(result).all()):
+    raise ValueError('Non-finite filter output')
+  reference = reference.astype(np.float64, copy=False)
+  result = result.astype(np.float64, copy=False)
+  distance = np.sum(np.abs(result - reference), dtype=np.float64)
+  difference = ratio(distance, np.sum(np.abs(reference), dtype=np.float64))
+  if clean is None:
+    return difference, None, None, None
+  if clean.shape != result.shape or not np.isfinite(clean).all() or not np.isfinite(level) or level <= 0:
+    raise ValueError('Invalid clean reference or display level')
+
+  def tone(x):
+    v = x.astype(np.float64, copy=False).clip(min=0)
+    return (v / (level + v)) ** (1 / 2.2)
+
+  target = tone(clean)
+  before = np.sqrt(np.mean(np.square(tone(reference) - target)))
+  after = np.sqrt(np.mean(np.square(tone(result) - target)))
+  return difference, before, after, ratio(after - before, before)
+
+
+def main():
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument('--lib-dir', required=True)
+  parser.add_argument('--weights', required=True)
+  parser.add_argument('--frames', type=Path, required=True, nargs='+')
+  parser.add_argument('--csv', type=Path, required=True)
+  parser.add_argument('--float-input', action='store_true', help='use FP32 images instead of FP16')
+  parser.add_argument('--reference-fast', action='store_true', help='also enable fast mode on the full model')
+  args = parser.parse_args()
+  from compare_reference import LibraryFilter, Oidn
+
+  dtype = np.float32 if args.float_input else np.float16
+  os.environ['OIDN_VULKAN_TEMPORAL_SCALE'] = '100'
+  os.environ['OIDN_VULKAN_FLOAT16_INPUT'] = '0'
+  channels = dict(col=3, alb=3, salb=3, rgh=1, z=1, nrm=3, mvzb=3)
+  rows = []
+  with ExitStack() as devices:
+    os.environ['OIDN_VULKAN_FAST_MODE'] = str(int(args.reference_fast))
+    baseline = Oidn(args.lib_dir)
+    devices.callback(baseline.ReleaseDevice, baseline.device)
+    os.environ['OIDN_VULKAN_FAST_MODE'] = '1'
+    current = Oidn(args.lib_dir)
+    devices.callback(current.ReleaseDevice, current.device)
+    for directory in args.frames:
+      files = sorted(directory.glob('*.npz'))
+      if not files:
+        raise ValueError(f'No NPZ frames in {directory}')
+      with ExitStack() as filters:
+        before = LibraryFilter(baseline, True)
+        filters.callback(before.release)
+        after = LibraryFilter(current, True, args.weights)
+        filters.callback(after.release)
+        locked_shape = None
+        for path in files:
+          with np.load(path, allow_pickle=False) as record:
+            frame = {key: np.ascontiguousarray(record[key], dtype=np.float32) for key in channels}
+            height, width, _ = frame['col'].shape
+            if width == 0 or height == 0:
+              raise ValueError(f'Empty image in {path}')
+            for key, count in channels.items():
+              data = frame[key]
+              if data.shape != (height, width, count):
+                raise ValueError(f'Invalid {key} shape in {path}')
+              if key == 'z':
+                if np.isnan(data).any():
+                  raise ValueError(f'NaN depth in {path}')
+              elif not np.isfinite(data).all():
+                raise ValueError(f'Non-finite {key} in {path}')
+              elif key != 'mvzb' and dtype == np.float16 and np.abs(data).max() > np.finfo(dtype).max:
+                raise ValueError(f'{key} does not fit in FP16 in {path}')
+            jitter = tuple(record['jitter'].reshape(2))
+            scale = float(np.asarray(record.get('upscale', 2.)).item())
+            level = float(np.asarray(record.get('display_level', 1.)).item())
+            clean = record.get('clean')
+          if not np.isfinite(jitter).all() or not np.isfinite(level) or level <= 0:
+            raise ValueError(f'Invalid jitter or display level in {path}')
+          if not (1 <= scale <= 3):
+            raise ValueError(f'Invalid upscale factor in {path}')
+          size = (round(height * scale), round(width * scale))
+          shape = (height, width, size)
+          if locked_shape and locked_shape != shape:
+            raise ValueError(f'Resolution changed in {directory}. Start a separate sequence.')
+          locked_shape = shape
+          a = before(frame, size, jitter, None, dtype)
+          b = after(frame, size, jitter, None, dtype)
+          rows.append((str(path), *measure(a, b, clean, level)))
+
+  with args.csv.open('w', newline='') as output:
+    writer = csv.writer(output)
+    writer.writerow(('frame', 'rgb_difference_pct', 'original_rmse', 'new_rmse', 'rmse_increase_pct'))
+    writer.writerows(rows)
+  peak = max(rows, key=lambda row: row[1])
+  print(f'Worst RGB difference over {len(rows)} frames was {peak[1]:.4f}% at {peak[0]}')
+  scored = [row for row in rows if row[-1] is not None]
+  if not scored:
+    sys.exit('No clean frames. The RMSE limit could not be checked.')
+  loss = max(scored, key=lambda row: row[-1])
+  print(f'Worst RMSE increase over {len(scored)} clean frames was {loss[-1]:.4f}% at {loss[0]}')
+  if peak[1] > 8. or loss[-1] > 8.:
+    sys.exit('The model exceeded at least one 8% limit.')
+
+
+if __name__ == '__main__':
+  try:
+    main()
+  except (ValueError, OSError, KeyError) as error:
+    sys.exit(str(error))
