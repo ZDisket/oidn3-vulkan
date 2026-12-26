@@ -118,7 +118,7 @@ def run_aligned(filt, packet, layout, size, jitter):
   return output[..., :3].astype(np.float32)
 
 
-def main():
+def parse_args():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--lib-dir', required=True)
   models = parser.add_mutually_exclusive_group(required=True)
@@ -137,7 +137,11 @@ def main():
   reference.add_argument('--reference-fast', action='store_true', help='also enable fast mode on the full model')
   reference.add_argument('--reference-half', action='store_true',
                          help='use the FP16 input embedding on the full model with fast mode off')
-  args = parser.parse_args()
+  return parser.parse_args()
+
+
+def compare_frames(args, on_frame=None):
+  """Replay the captures in order and optionally inspect each output before releasing the buffers."""
   from oidn_runtime import ROOT, LibraryFilter, Oidn
 
   original = args.reference_weights or Path(ROOT) / 'weights' / 'rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza'
@@ -213,7 +217,14 @@ def main():
             a = before(frame, size, jitter, None, dtype)
             b = after(frame, size, jitter, None, dtype)
           rows.append((str(path), *measure(a, b, clean, level)))
+          if on_frame is not None:
+            on_frame(a, b, clean, level, rows[-1][1:])
+  return rows
 
+
+def main():
+  args = parse_args()
+  rows = compare_frames(args)
   with args.csv.open('w', newline='') as output:
     writer = csv.writer(output)
     writer.writerow(('frame', 'rgb_difference_pct', 'original_rmse', 'new_rmse', 'rmse_increase_pct'))
