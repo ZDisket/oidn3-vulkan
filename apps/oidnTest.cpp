@@ -1316,18 +1316,7 @@ TEST_CASE("exposure", "[exposure]")
 
   DeviceRef device = makeAndCommitDevice();
 
-  // Gray image that repeats in the bins, whose average luminances are thus all the same
-  auto color = makeImage(device, IW, IH);
-  auto bin   = makeRandomImage(device, binSize, binSize, 1);
-  float sum = 0.f;
-  for (size_t i = 0; i < bin->getSize(); ++i)
-    sum += bin->get(i);
-  for (size_t h = 0; h < color->getH(); ++h)
-    for (size_t w = 0; w < color->getW(); ++w)
-      for (size_t c = 0; c < color->getC(); ++c)
-        color->set(h, w, c, bin->get(h % binSize, w % binSize, 0));
-  color->toDevice();
-  const float autoexposure = 0.18f * float(bin->getSize()) / sum;
+  auto color = makeRandomImage(device, IW, IH);
 
   // Returns the output of the last frame of a sequence with the specified exposures
   auto run = [&](const std::vector<Exposure>& exposures)
@@ -1360,6 +1349,15 @@ TEST_CASE("exposure", "[exposure]")
 
   SECTION("autoexposure after an exposure")
   {
+    // Give every bin a mean of 0.5. With random luminance, small host/device rounding
+    // differences can cross quantization thresholds and accumulate over several frames.
+    for (size_t h = 0; h < color->getH(); ++h)
+      for (size_t w = 0; w < color->getW(); ++w)
+        for (size_t c = 0; c < color->getC(); ++c)
+          color->set(h, w, c, (h + w) % 2 == 0 ? 0.25f : 0.75f);
+    color->toDevice();
+    constexpr float autoexposure = 0.18f / 0.5f;
+
     // The autoexposure must not be smoothed with a value that it has not computed for the previous frame
     const float exposure = 0.1f * autoexposure;
     auto ref = run({{exposure}, {autoexposure}, {autoexposure}, {autoexposure}});
