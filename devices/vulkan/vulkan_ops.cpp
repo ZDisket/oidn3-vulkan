@@ -194,7 +194,7 @@ OIDN_NAMESPACE_BEGIN
       {
         fastMode = engine->isFastModeEnabled();
         pipelineDesc.constants.push_back(uint32_t(fastMode));
-        pipelineDesc.constants.resize(17); // the last two depend on the weights, see finalize()
+        pipelineDesc.constants.resize(18); // the last three depend on the weights, see finalize()
       }
       pipelineDesc.requireFullSubgroups = true;
       if (config.requireSubgroupSize)
@@ -336,11 +336,11 @@ OIDN_NAMESPACE_BEGIN
     appendConv(consts, weights, spatConv, spatConvDesc, 255.f);
     if (isDirect)
     {
-      // Trailing blocks of 32 input channels may use only the middle column of the 3x3 kernel.
-      // All 32x32 matrices in both side columns must be zero for every block of output channels.
+      // Classify the spatial weights in blocks of 32 input channels. After the last nonzero
+      // corner we need at most a cross. After the last nonzero side tap only the middle column remains.
       constexpr size_t matrixSize = 32 * 32;
       const size_t blocks = spatConvDesc.weightDesc.getPaddedI() / 32;
-      size_t full = 0;
+      size_t full = 0, sides = 0;
       for (size_t b = 0; b < weights.size() / matrixSize && full < blocks; ++b)
       {
         const size_t ib = b / 9 % blocks;
@@ -348,9 +348,14 @@ OIDN_NAMESPACE_BEGIN
           continue;
         const int8_t* w = weights.data() + b * matrixSize;
         if (std::any_of(w, w + matrixSize, [](int8_t x) { return x != 0; }))
-          full = ib + 1;
+        {
+          sides = std::max(sides, ib + 1);
+          if (b / 3 % 3 != 1)
+            full = ib + 1;
+        }
       }
       pipelineDesc.constants[15] = uint32_t(blocks - full);
+      pipelineDesc.constants[17] = uint32_t(sides - full);
     }
     if (hasExpdConv())
       appendConv(consts, weights, expdConv, expdConvDesc, 255.f);

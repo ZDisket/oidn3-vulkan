@@ -135,7 +135,7 @@ def generate_direct_conv(tile_h, parts):
              f'const int BLOCKS = ((OUTC) + 31) / 32, NUM_PARTS = {parts} * BLOCKS, STEPS = {steps};',
              'const int first = int(gl_WorkGroupID.x * 5 + gl_WorkGroupID.y * 7) % STEPS;']
     matrices = [(ky, n) for ky in range(kernel) for n in range(halves)]
-    # A trailing block with zero side weights needs just the step in the middle column.
+    # In a block with zero corners, handle the middle column here and any side taps below.
     def select_step(step):
       if kernel == 3:
         return [f'const bool {step}Full = COLUMN_BLOCKS == 0 || {step} < 3 * FULL_BLOCKS;']
@@ -189,6 +189,22 @@ def generate_direct_conv(tile_h, parts):
     if unroll:
       prefetch = ['if (i + 1 < STEPS) {'] + prefetch + ['}']
     lines += prefetch + ['}']
+    if kernel == 3:
+      # A cross-shaped block has just one row left in each side column. The center is already counted.
+      lines += ['[[dont_unroll]] for (int j = 0; j < 2 * CROSS_BLOCKS; ++j)', '{',
+                'const int ib = FULL_BLOCKS + j / 2, k = 2 * (j % 2), x = 0;']
+      for n in range(halves):
+        half = str(n) if parts == 1 else '(part % 2)'
+        lines += [f'const uvec4 side{n} = Words4(WEIGHT).d[uint((ob * ((INC) / 32) + ib) * 576 + ' +
+                  f'(3 + k) * 64 + {half} * 32) + gl_SubgroupInvocationID];',
+                  f'WeightMat b{n};', f'SET_WEIGHTS(b{n}, side{n})']
+      for y in range(rows):
+        lines += ['{', f'const int y = {y + 1};', 'ActMat a;',
+                  'coopMatLoad(a, SRC, pairIndex(X, Y, ib, W, INC, PAD_SRC), pixelStride(INC, PAD_SRC), ' +
+                  'gl_CooperativeMatrixLayoutRowMajor);']
+        lines += [f'accum{y}_{n} = coopMatMulAdd(a, b{n}, accum{y}_{n});' for n in range(halves)]
+        lines += ['}']
+      lines += ['}']
     if parts == 1:
       lines += [f'const Consts consts0 = loadConsts(CONV, c4, {corr}), consts1 = loadConsts(CONV, c4 + 4, {corr});']
       lines += [f'STORE_ACCUM(CONV, accum{y}_0, accum{y}_1, {y}, ob)' for y in range(rows)]

@@ -28,10 +28,10 @@ layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Q
   #if defined(TEXTURE)
     layout(set = 0, binding = 0) uniform texture2D colorTex;
   #endif
-  layout(constant_id = 17) const int  PYR_C = 3;
-  layout(constant_id = 18) const bool FAST_PACK_HALF = false;
-  layout(constant_id = 19) const uint PYR_COLOR_FMT = 0u; // 0=generic, 1=halfAligned3/4, 2=float3, 3=float4a
-  layout(constant_id = 20) const bool PACKED_HIDDEN = false;
+  layout(constant_id = 18) const int  PYR_C = 3;
+  layout(constant_id = 19) const bool FAST_PACK_HALF = false;
+  layout(constant_id = 20) const uint PYR_COLOR_FMT = 0u; // 0=generic, 1=halfAligned3/4, 2=float3, 3=float4a
+  layout(constant_id = 21) const bool PACKED_HIDDEN = false;
 
   layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer PyrParams
   {
@@ -66,8 +66,9 @@ layout(constant_id = 11) const int  TW = 16;    // tile
 layout(constant_id = 12) const int  TH = 4;
 layout(constant_id = 13) const int  NUM_SUBGROUPS = 4;
 layout(constant_id = 14) const bool FAST_MODE = false;
-layout(constant_id = 15) const int  COLUMN_BLOCKS = 0; // trailing input blocks with only the middle column
+layout(constant_id = 15) const int  COLUMN_BLOCKS = 0; // trailing input blocks with zero corners
 layout(constant_id = 16) const bool FLOAT_SUMS = true; // the corrections contain the bits of 1.5 * 2^23
+layout(constant_id = 17) const int  CROSS_BLOCKS = 0; // leading blocks of that group with side taps in the middle row
 
 layout(push_constant, std430) uniform Params
 {
