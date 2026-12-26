@@ -78,7 +78,7 @@ endif()
 
 # Filters
 option(OIDN_FILTER_RT "Include trained weights of the RT filter." ON)
-option(OIDN_FILTER_RT_GAME "Embed the game model for temporal viewport denoising and upscaling." OFF)
+option(OIDN_FILTER_RT_GAME "Embed the C5d game model for temporal viewport denoising and upscaling." OFF)
 if(OIDN_FILTER_RT_GAME AND NOT OIDN_FILTER_RT)
   message(FATAL_ERROR "OIDN_FILTER_RT_GAME requires OIDN_FILTER_RT")
 endif()
