@@ -12,7 +12,8 @@ import sys
 import numpy as np
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
-FORMATS = {('f', 1): 1, ('f', 2): 2, ('f', 3): 3, ('f', 4): 4, ('h', 1): 257, ('h', 2): 258, ('h', 3): 259, ('h', 4): 260}
+FORMATS = {('f', 1): 1,   ('f', 2): 2,   ('f', 3): 3,   ('f', 4): 4,
+           ('h', 1): 257, ('h', 2): 258, ('h', 3): 259, ('h', 4): 260}
 
 
 class Oidn:
@@ -30,7 +31,8 @@ class Oidn:
         ('GetDeviceError', C.c_int, [p, C.POINTER(s)]), ('NewBuffer', p, [p, z]), ('ReleaseBuffer', None, [p]),
         ('WriteBuffer', None, [p, z, z, p]), ('ReadBuffer', None, [p, z, z, p]),
         ('SetSharedFilterData', None, [p, s, p, z]),
-        ('NewFilter', p, [p, s]), ('ReleaseFilter', None, [p]), ('CommitFilter', None, [p]), ('ExecuteFilter', None, [p]),
+        ('NewFilter', p, [p, s]), ('ReleaseFilter', None, [p]),
+        ('CommitFilter', None, [p]), ('ExecuteFilter', None, [p]),
         ('SetFilterImage', None, [p, s, p, C.c_int, z, z, z, z, z]), ('SetFilterFloat', None, [p, s, f]),
         ('SetFilterFloat2', None, [p, s, f, f]), ('SetFilterBool', None, [p, s, C.c_bool])]:
       fn = getattr(lib, 'oidn' + name)
@@ -81,7 +83,8 @@ class LibraryFilter:
         self.weights = f.read() # shared until the filter is released
       if not self.weights:
         raise ValueError(f'Empty weights file {weights}')
-    self.filter = oidn.NewFilter(oidn.device, b'RTViewportTemporalDenoiseUpscale' if temporal else b'RTViewportSpatialDenoise')
+    name = b'RTViewportTemporalDenoiseUpscale' if temporal else b'RTViewportSpatialDenoise'
+    self.filter = oidn.NewFilter(oidn.device, name)
     self.buffers = {}
     try:
       oidn.check()

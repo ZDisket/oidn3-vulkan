@@ -122,7 +122,8 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--lib-dir', required=True)
   models = parser.add_mutually_exclusive_group(required=True)
-  models.add_argument('--weights', type=Path, help='candidate weights to compare against the original model in weights/')
+  models.add_argument('--weights', type=Path,
+                      help='candidate weights to compare against the original model in weights/')
   models.add_argument('--reference-weights', type=Path,
                       help='original full weights to compare against the embedded candidate')
   parser.add_argument('--candidate-mode', choices=('fast', 'half', 'standard'), default='fast',
