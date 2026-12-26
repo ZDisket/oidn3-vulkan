@@ -238,12 +238,12 @@ uint packAct(vec4 v)
 uint packFeat(vec4 v)
 {
   // Adding the exponent-dependent offset rounds the mantissa to four bits.
+  // Its low bits add the exponent bias correction of -150 * 16, or 32 modulo 128.
+  // This even offset preserves ties to even.
   const vec4 u = min(abs(v), 1984.0);
-  const uvec4 m = max(floatBitsToUint(u) & 0x7f800000u, uvec4(0x41800000u)) + 0x09800000u;
+  const uvec4 m = max(floatBitsToUint(u) & 0x7f800000u, uvec4(0x41800000u)) + 0x09800020u;
   precise const vec4 r = u + uintBitsToFloat(m);
-  // Only the low seven bits matter. The offset m has none set and the exponent bias
-  // correction of -150 * 16 is equivalent to 32 modulo 128.
-  const uvec4 q = ((floatBitsToUint(r) + (m >> 19) + 32u) & 0x7fu) | ((floatBitsToUint(v) >> 24) & 0x80u);
+  const uvec4 q = ((floatBitsToUint(r) + (m >> 19)) & 0x7fu) | ((floatBitsToUint(v) >> 24) & 0x80u);
   return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
