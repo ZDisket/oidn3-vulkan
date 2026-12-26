@@ -87,6 +87,7 @@
 #cmakedefine OIDN_TEXTURE
 
 #cmakedefine OIDN_FILTER_RT
+#cmakedefine OIDN_FILTER_RT_GAME
 #cmakedefine OIDN_FILTER_RTLIGHTMAP
 
 #cmakedefine OIDN_DEBUG_TEMPORAL_CAPTURE

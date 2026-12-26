@@ -78,6 +78,10 @@ endif()
 
 # Filters
 option(OIDN_FILTER_RT "Include trained weights of the RT filter." ON)
+option(OIDN_FILTER_RT_GAME "Embed the game model for temporal viewport denoising and upscaling." OFF)
+if(OIDN_FILTER_RT_GAME AND NOT OIDN_FILTER_RT)
+  message(FATAL_ERROR "OIDN_FILTER_RT_GAME requires OIDN_FILTER_RT")
+endif()
 #option(OIDN_FILTER_RTLIGHTMAP "Include trained weights of the RTLightmap filter." ON)
 
 # Install
@@ -97,10 +101,12 @@ mark_as_advanced(OIDN_WARN_AS_ERRORS)
 set(OIDN_WEIGHTS)
 
 if(OIDN_FILTER_RT)
-  list(APPEND OIDN_WEIGHTS
-    weights/rtvsd_col_alb_nrm_i8.tza # spatial-only variant
-    weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza # temporal + upscaling variant
-  )
+  list(APPEND OIDN_WEIGHTS weights/rtvsd_col_alb_nrm_i8.tza) # spatial-only variant
+  if(OIDN_FILTER_RT_GAME)
+    list(APPEND OIDN_WEIGHTS weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza)
+  else()
+    list(APPEND OIDN_WEIGHTS weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza)
+  endif()
 endif()
 
 if(OIDN_FILTER_RTLIGHTMAP)

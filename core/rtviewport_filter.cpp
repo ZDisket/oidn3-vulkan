@@ -6,7 +6,11 @@
 // Default weights
 #if defined(OIDN_FILTER_RT)
   #include "weights/rtvsd_col_alb_nrm_i8.h" // spatial-only variant
-  #include "weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.h" // temporal + upscaling variant
+  #if defined(OIDN_FILTER_RT_GAME)
+    #include "weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.h"
+  #else
+    #include "weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.h"
+  #endif
 #endif
 
 OIDN_NAMESPACE_BEGIN
@@ -24,8 +28,12 @@ OIDN_NAMESPACE_BEGIN
     models.col_dsalb_nrm_rgh_z_mvzb.filterK = 3;
 
   #if defined(OIDN_FILTER_RT)
-    models.col_alb_nrm.base              = blobs::weights::rtvsd_col_alb_nrm_i8;
-    models.col_dsalb_nrm_rgh_z_mvzb.base = blobs::weights::rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8;
+    models.col_alb_nrm.base = blobs::weights::rtvsd_col_alb_nrm_i8;
+    #if defined(OIDN_FILTER_RT_GAME)
+      models.col_dsalb_nrm_rgh_z_mvzb.base = blobs::weights::rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8;
+    #else
+      models.col_dsalb_nrm_rgh_z_mvzb.base = blobs::weights::rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8;
+    #endif
   #endif
   }
 
