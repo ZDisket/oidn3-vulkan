@@ -3,7 +3,10 @@
 
 """Compare a compressed model with the full model on frame captures at identical resolution.
 
-Supply --weights with a full-model runtime, or --reference-weights with a game-model runtime.
+Supply --weights for an external candidate. The baseline always uses the original weights
+from the source tree in this mode, independent of the model embedded in the library.
+To test an embedded candidate, supply --reference-weights pointing to the full model.
+This comparison needs Python and NumPy. It does not import the training code.
 Use a separate directory per sequence. Inputs follow the make_lite_weights.py NPZ convention.
 Include a linear HDR RGB array named clean at output resolution wherever a reference exists.
 The optional display_level scalar defaults to 1 and affects tone mapping only.
@@ -116,7 +119,7 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--lib-dir', required=True)
   models = parser.add_mutually_exclusive_group(required=True)
-  models.add_argument('--weights', type=Path, help='candidate weights to compare against the embedded full model')
+  models.add_argument('--weights', type=Path, help='candidate weights to compare against the original model in weights/')
   models.add_argument('--reference-weights', type=Path,
                       help='original full weights to compare against the embedded candidate')
   parser.add_argument('--frames', type=Path, required=True, nargs='+')
@@ -129,7 +132,13 @@ def main():
   reference.add_argument('--reference-half', action='store_true',
                          help='use the FP16 input embedding on the full model with fast mode off')
   args = parser.parse_args()
-  from compare_reference import LibraryFilter, Oidn
+  from oidn_runtime import ROOT, LibraryFilter, Oidn
+
+  original = args.reference_weights or Path(ROOT) / 'weights' / 'rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza'
+  if args.csv.exists():
+    for path in (original, args.weights):
+      if path and path.samefile(args.csv):
+        raise ValueError('The CSV would overwrite a weights file')
 
   dtype = np.float32 if args.float_input else np.float16
   os.environ['OIDN_VULKAN_TEMPORAL_SCALE'] = '100'
@@ -148,12 +157,14 @@ def main():
       if not files:
         raise ValueError(f'No NPZ frames in {directory}')
       with ExitStack() as filters:
-        before = LibraryFilter(baseline, True, args.reference_weights)
+        before = LibraryFilter(baseline, True, original)
         filters.callback(before.release)
         after = LibraryFilter(current, True, args.weights)
         filters.callback(after.release)
         locked_shape = None
         for path in files:
+          if args.csv.exists() and path.samefile(args.csv):
+            raise ValueError('The CSV would overwrite an input frame')
           with np.load(path, allow_pickle=False) as record:
             frame = {key: np.ascontiguousarray(record[key], dtype=np.float32) for key in channels}
             height, width, _ = frame['col'].shape
