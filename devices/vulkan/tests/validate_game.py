@@ -6,6 +6,8 @@
 Supply --weights for an external candidate. The baseline always uses the original weights
 from the source tree in this mode, independent of the model embedded in the library.
 To test an embedded candidate, supply --reference-weights pointing to the full model.
+The candidate uses fast arithmetic by default. Use --candidate-mode to test the same
+weights with standard arithmetic or just the FP16 input embedding.
 This comparison needs Python and NumPy. It does not import the training code.
 Use a separate directory per sequence. Inputs follow the make_lite_weights.py NPZ convention.
 Include a linear HDR RGB array named clean at output resolution in each frame.
@@ -123,6 +125,8 @@ def main():
   models.add_argument('--weights', type=Path, help='candidate weights to compare against the original model in weights/')
   models.add_argument('--reference-weights', type=Path,
                       help='original full weights to compare against the embedded candidate')
+  parser.add_argument('--candidate-mode', choices=('fast', 'half', 'standard'), default='fast',
+                      help='arithmetic for the candidate, independent of the reference (default fast)')
   parser.add_argument('--frames', type=Path, required=True, nargs='+')
   parser.add_argument('--csv', type=Path, required=True)
   formats = parser.add_mutually_exclusive_group()
@@ -151,7 +155,8 @@ def main():
   with ExitStack() as devices:
     baseline = Oidn(args.lib_dir, fast_mode=args.reference_fast, float16_input=args.reference_half)
     devices.callback(baseline.ReleaseDevice, baseline.device)
-    current = Oidn(args.lib_dir, fast_mode=True, float16_input=True)
+    current = Oidn(args.lib_dir, fast_mode=args.candidate_mode == 'fast',
+                   float16_input=args.candidate_mode != 'standard')
     devices.callback(current.ReleaseDevice, current.device)
     for directory in args.frames:
       files = sorted(directory.glob('*.npz'))
