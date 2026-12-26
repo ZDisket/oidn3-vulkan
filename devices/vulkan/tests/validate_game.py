@@ -103,13 +103,16 @@ def main():
   formats = parser.add_mutually_exclusive_group()
   formats.add_argument('--aligned-half', action='store_true', help='pack inputs into one aligned FP16 buffer')
   formats.add_argument('--float-input', action='store_true', help='use FP32 images instead of FP16')
-  parser.add_argument('--reference-fast', action='store_true', help='also enable fast mode on the full model')
+  reference = parser.add_mutually_exclusive_group()
+  reference.add_argument('--reference-fast', action='store_true', help='also enable fast mode on the full model')
+  reference.add_argument('--reference-half', action='store_true',
+                         help='use the FP16 input embedding on the full model with fast mode off')
   args = parser.parse_args()
   from compare_reference import LibraryFilter, Oidn
 
   dtype = np.float32 if args.float_input else np.float16
   os.environ['OIDN_VULKAN_TEMPORAL_SCALE'] = '100'
-  os.environ['OIDN_VULKAN_FLOAT16_INPUT'] = '0'
+  os.environ['OIDN_VULKAN_FLOAT16_INPUT'] = str(int(args.reference_half))
   channels = dict(col=3, alb=3, salb=3, rgh=1, z=1, nrm=3, mvzb=3)
   rows = []
   with ExitStack() as devices:
@@ -173,11 +176,13 @@ def main():
     writer.writerow(('frame', 'rgb_difference_pct', 'original_rmse', 'new_rmse', 'rmse_increase_pct'))
     writer.writerows(rows)
   peak = max(rows, key=lambda row: row[1])
+  print(f'Mean RGB difference was {np.mean([row[1] for row in rows]):.4f}%')
   print(f'Worst RGB difference over {len(rows)} frames was {peak[1]:.4f}% at {peak[0]}')
   scored = [row for row in rows if row[-1] is not None]
   if not scored:
     sys.exit('No clean frames. The RMSE limit could not be checked.')
   loss = max(scored, key=lambda row: row[-1])
+  print(f'Mean RMSE increase was {np.mean([row[-1] for row in scored]):.4f}%')
   print(f'Worst RMSE increase over {len(scored)} clean frames was {loss[-1]:.4f}% at {loss[0]}')
   if peak[1] > 8. or loss[-1] > 8.:
     sys.exit('The model exceeded at least one 8% limit.')
