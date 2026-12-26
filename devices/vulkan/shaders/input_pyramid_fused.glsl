@@ -87,18 +87,13 @@ void runFusedPyramid(int id, ivec2 tileBegin)
     if (q.x <= imageMax.x && q.y <= imageMax.y)
     {
       const int px = (r >> 1) * TW + x;
-      const int s0 = (r & 1) * 16;
       const bool hasSecond = q.x < imageMax.x;
       uvec4 codes[2];
       [[unroll]] for (int w = 0; w < 4; ++w)
       {
-        const int f = FEAT_SPLIT + w * 4;
-        const uvec4 raw = uvec4(loadRawFeat(px, f), loadRawFeat(px, f + 1),
-                                loadRawFeat(px, f + 2), loadRawFeat(px, f + 3));
-        const uvec4 b0 = (raw >> s0) & 0xffu;
-        const uvec4 b1 = (raw >> (s0 + 8)) & 0xffu;
-        codes[0][w] = b0.x | (b0.y << 8) | (b0.z << 16) | (b0.w << 24);
-        codes[1][w] = hasSecond ? (b1.x | (b1.y << 8) | (b1.z << 16) | (b1.w << 24)) : codes[0][w];
+        const uvec2 pair = loadFeatPair(px, r & 1, FEAT_WORDS_A + w);
+        codes[0][w] = pair.x;
+        codes[1][w] = hasSecond ? pair.y : pair.x;
       }
 
       const int pitch = tileSz.x, H = tileSz.y;

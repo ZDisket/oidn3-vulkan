@@ -146,7 +146,10 @@ OIDN_NAMESPACE_BEGIN
         return ceil_div(srcDesc.getH(), tileH) * ceil_div(srcDesc.getW(), tileW) >= 480;
       };
 
-      isDirect = engine->isCoopMatDirect();
+      // Direct kernels store four pixels with independently padded feature groups.
+      const int features = hasFeConv() ? feConvDstDesc.getPaddedC() : 0;
+      const int featuresB = hasFeConvSplit() ? feConvDstBDesc.getPaddedC() : 0;
+      isDirect = engine->isCoopMatDirect() && features + featuresB <= FC / feConvShuffleC;
       int numParts = 1;
       for (int i = 0; i < vkshaders::numConvBlockCoopMatDirect && isDirect; ++i)
       {
@@ -242,6 +245,28 @@ OIDN_NAMESPACE_BEGIN
     engine->submitUSMCopy(scale.data(), conv.scale->getPtr(), scale.size() * sizeof(float));
     engine->submitUSMCopy(bias.data(), conv.bias->getPtr(), bias.size() * sizeof(float));
     engine->wait();
+
+    if (isDirect && &desc == &feConvDesc)
+    {
+      // Keep the 16 features of a pixel together. Each group starts on a 16-channel boundary.
+      std::vector<int8_t> packed(weight.size());
+      std::vector<float> packedScale(O), packedBias(O);
+      for (int o = 0; o < desc.weightDesc.getO(); ++o)
+      {
+        int f = o / feConvShuffleC;
+        if (hasFeConvSplit() && f >= feConvSplitA)
+          f += feConvDstDesc.getPaddedC() - feConvSplitA;
+        const int p = (f / 16 * feConvShuffleC + o % feConvShuffleC) * 16 + f % 16;
+        packedScale[p] = scale[o];
+        packedBias[p] = bias[o];
+        for (size_t i = 0; i < blockCountPerO * 32; ++i)
+          packed[(p / 32 * blockCountPerO * 32 + i) * 32 + p % 32] =
+            weight[(o / 32 * blockCountPerO * 32 + i) * 32 + o % 32];
+      }
+      packed.swap(weight);
+      packedScale.swap(scale);
+      packedBias.swap(bias);
+    }
 
     // The stored activations are less by 128 than their values
     std::vector<int32_t> corr(O);

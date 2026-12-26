@@ -368,23 +368,18 @@ void storeDst(int id, ivec2 tileBegin)
   }
 }
 
-// Returns the raw features 4f .. 4f + 3 of a pixel, which are feature f of its 2x2 shuffled pixels
-uint loadRawFeat(int px, int f)
+// The weights group 16 features of one pixel together. The two halves of a block of
+// 32 channels hold those features for two neighboring pixels of the same output row.
+uvec2 loadFeatPair(int px, int row, int word)
 {
-  if (f >= FC / 4)
-    return 0u;
-  const int i = px * FEAT_STRIDE + (f >> 3) * 4 + (f & 3), n = (f >> 2) & 1;
-  return LAST_FEAT_SRC == 1 ? localB[i][n] : localA[i][n];
+  const int i = px * FEAT_STRIDE + (word / 4 * 2 + row) * 4 + word % 4;
+  return LAST_FEAT_SRC == 1 ? localB[i] : localA[i];
 }
 
-uint packFeatByte4(int px, int f0, int shift, int limit)
+uvec4 loadFeat(int px, int row, int n, int word)
 {
-  const uint r0 = f0     < limit ? loadRawFeat(px, f0)     : 0u;
-  const uint r1 = f0 + 1 < limit ? loadRawFeat(px, f0 + 1) : 0u;
-  const uint r2 = f0 + 2 < limit ? loadRawFeat(px, f0 + 2) : 0u;
-  const uint r3 = f0 + 3 < limit ? loadRawFeat(px, f0 + 3) : 0u;
-  const uvec4 b = (uvec4(r0, r1, r2, r3) >> shift) & 0xffu;
-  return b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+  return uvec4(loadFeatPair(px, row, word)[n],     loadFeatPair(px, row, word + 1)[n],
+               loadFeatPair(px, row, word + 2)[n], loadFeatPair(px, row, word + 3)[n]);
 }
 
 // Store the features pixel shuffled by 2x. The fused pyramid consumes group B in shared memory.
@@ -393,9 +388,7 @@ void storeFeat(int id, ivec2 tileBegin)
   QuadsW featAQ = QuadsW(uvec2(P.featA));
 #if !defined(FUSED_PYR)
   QuadsW featBQ = QuadsW(uvec2(P.featB));
-  const int limitB = FC / 4;
 #endif
-  const int limitA = FEAT_SPLIT == 0 ? FC / 4 : FEAT_SPLIT;
   const uint outPixels = uint(PIXELS * 4);
   for (uint i = uint(id); i < outPixels; i += gl_WorkGroupSize.x)
   {
@@ -405,32 +398,15 @@ void storeFeat(int id, ivec2 tileBegin)
     if (p.x >= P.W || p.y >= P.H)
       continue;
     const int px = (oy >> 1) * TW + (ox >> 1);
-    const int shift = (((oy & 1) << 1) | (ox & 1)) * 8;
+    const int row = oy & 1, n = ox & 1;
     const uint q = uint((tileBegin.y * 2 + oy) * (P.W * 2) + tileBegin.x * 2 + ox);
-
-    [[unroll]] for (int w4 = 0; w4 < FEAT_WORDS_A / 4; ++w4)
-    {
-      const int f = w4 * 16;
-      const uvec4 v = uvec4(
-        packFeatByte4(px, f,      shift, limitA),
-        packFeatByte4(px, f + 4,  shift, limitA),
-        packFeatByte4(px, f + 8,  shift, limitA),
-        packFeatByte4(px, f + 12, shift, limitA));
-      featAQ.d[q * uint(FEAT_WORDS_A / 4) + uint(w4)] = v;
-    }
+    [[unroll]] for (int w = 0; w < FEAT_WORDS_A; w += 4)
+      featAQ.d[q * uint(FEAT_WORDS_A / 4) + uint(w / 4)] = loadFeat(px, row, n, w);
 #if !defined(FUSED_PYR)
     if (FEAT_SPLIT > 0)
     {
-      [[unroll]] for (int w4 = 0; w4 < FEAT_WORDS_B / 4; ++w4)
-      {
-        const int f = FEAT_SPLIT + w4 * 16;
-        const uvec4 v = uvec4(
-          packFeatByte4(px, f,      shift, limitB),
-          packFeatByte4(px, f + 4,  shift, limitB),
-          packFeatByte4(px, f + 8,  shift, limitB),
-          packFeatByte4(px, f + 12, shift, limitB));
-        featBQ.d[q * uint(FEAT_WORDS_B / 4) + uint(w4)] = v;
-      }
+      [[unroll]] for (int w = 0; w < FEAT_WORDS_B; w += 4)
+        featBQ.d[q * uint(FEAT_WORDS_B / 4) + uint(w / 4)] = loadFeat(px, row, n, FEAT_WORDS_A + w);
     }
 #endif
   }
