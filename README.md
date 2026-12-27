@@ -70,23 +70,25 @@ At **4K output with 2× upscaling**, OIDN3 Pruned took **2.296 ms** per frame on
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/resolution-dark.png">
   <img src="doc/benchmarks/resolution-light.png" width="100%"
-       alt="At 2×, median OIDN3 Pruned time was 0.661 ms at 1080p, 1.082 ms at 1440p and 2.296 ms at 4K.">
+       alt="OIDN3 Pruned at 2×. Estimated RTX 3060 times are 3.69 ms at 1080p and 14.69 ms at 4K.">
 </picture>
 
-At **1080p output**, changing the model had a larger effect than rendering fewer input pixels.
+On the **RTX 3060**, OIDN3 Pruned is estimated to take **3.69 ms at 1080p** and **14.69 ms at 4K**
+with 2× upscaling. Both estimates assume a 15% speedup from compact tiles.
+
+At **1080p output on the RTX 5090**, changing the model had a larger effect than rendering fewer input pixels.
 Switching from Full to OIDN3 Pruned at 2× saved 0.451 ms. Going from 2× to 3× with the same model saved another
 0.008 ms in the denoiser. Rendering fewer rays can save additional time elsewhere in the frame.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/upscale-dark.png">
   <img src="doc/benchmarks/upscale-light.png" width="100%"
-       alt="At 1080p, OIDN3 Pruned took 0.735, 0.661 and 0.653 ms at 1×, 2× and 3× respectively.">
+       alt="1080p OIDN3 Pruned at 2×. RTX 5090 measured 0.661 ms and RTX 3060 estimated 3.69 ms.">
 </picture>
 
-Both charts show Linux RTX 5090 measurements with fast arithmetic, full-resolution inference and
-automatic exposure. Timings exclude rendering, CPU submission, pipeline creation and presentation.
-See the [timings and p95 values](doc/benchmarks/rtx-5090.csv) and
-[benchmark methodology](doc/vulkan-performance.md#full-resolution-temporal-models).
+Each GPU has its own time axis. The [RTX 5090 measurements](doc/benchmarks/rtx-5090.csv) use fast arithmetic,
+full-resolution inference and automatic exposure on Linux. The [RTX 3060 estimates](doc/benchmarks/rtx-3060.csv)
+cover OIDN3 Pruned at 2× only. See the [methodology](doc/vulkan-performance.md#full-resolution-temporal-models).
 
 **Image quality.** Across 244 frames from seven Tambora sequences, Y05 passed
 both 8% limits on every frame. OIDN3 Pruned exceeded at least one limit on 14 frames. The limits measure RGB

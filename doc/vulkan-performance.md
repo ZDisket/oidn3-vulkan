@@ -13,18 +13,27 @@ These timings exclude rendering, CPU submission, pipeline creation and presentat
 | 2560×1440 | 2.144 | 1.901 | 1.499 | 1.181 | 1.082 | 1.087 |
 | 3840×2160 | 4.923 | 4.341 | 3.376 | 2.466 | 2.296 | 2.316 |
 
-The [README charts](../README.md#performance) use the fast Full, Y05 and tuned OIDN3 Pruned results.
+The RTX 5090 panels in the [README](../README.md#performance) show fast Full, Y05 and tuned OIDN3 Pruned.
 Each 2× measurement includes six interleaved runs of 200 timed frames after 25 warmup frames.
 The 1× and 3× measurements at 1080p use four runs each. The median is the median of the run
-medians. The p95 uses all timed frames for that configuration. To regenerate the light and dark
-charts from the [CSV](benchmarks/rtx-5090.csv), install Matplotlib and run
-`python3 doc/benchmarks/plot.py` from the repository root.
+medians. The p95 uses all timed frames for that configuration.
 
 The first column uses [2b6e846](https://github.com/ZDisket/oidn3-vulkan/commit/2b6e846) with FP16 input embedding.
 Full fast, Y05 and untuned OIDN3 Pruned used the same later runtime. The tuned build embedded the same
 OIDN3 Pruned weights and specialized the encoder and fused decoder. At 1080p, OIDN3 Pruned also took 0.735 ms at 1×
 and 0.653 ms at 3×.
 See [model selection](vulkan.md#full-resolution-game-models) and [weight identifiers](../weights/README.md).
+
+### RTX 3060 estimates
+
+The RTX 3060 panels show estimated OIDN3 Pruned times at 2× upscaling. We used a 15% increase in
+throughput within the reported 14–17% speedup range for compact tiles. Dividing the reported frame
+times by 1.15 gives **3.69 ms at 1080p** and **14.69 ms at 4K**, rounded to two decimals.
+The available results do not include measured post-tuning times or percentiles.
+
+To regenerate the charts from the [RTX 5090 measurements](benchmarks/rtx-5090.csv) and
+[RTX 3060 estimates](benchmarks/rtx-3060.csv), install Matplotlib and run
+`python3 doc/benchmarks/plot.py` from the repository root.
 
 ### Image quality
 
