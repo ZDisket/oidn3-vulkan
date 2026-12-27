@@ -6,7 +6,7 @@ import csv
 from pathlib import Path
 
 from matplotlib.figure import Figure
-from matplotlib.patches import FancyBboxPatch, Rectangle
+from matplotlib.patches import FancyBboxPatch, Patch
 
 root = Path(__file__).resolve().parent
 with (root / 'rtx-5090.csv').open(encoding='utf-8') as stream:
@@ -17,7 +17,7 @@ with (root / 'rtx-5090.csv').open(encoding='utf-8') as stream:
 def chart(dark, title, models, height):
   bg, ink, muted, line = (('#111b29', '#f3f7ff', '#b4c2d6', '#304054') if dark else
                           ('#f4f7fc', '#102441', '#425570', '#d5dfea'))
-  colors = dict(zip(('Full', 'Y05', 'C5d'), ('#90afff', '#ffc171', '#4ee0c1') if dark else
+  colors = dict(zip(('Full', 'Y05', 'OIDN3 Pruned'), ('#90afff', '#ffc171', '#4ee0c1') if dark else
                     ('#4b6cce', '#db892d', '#008872')))
   fig = Figure(figsize=(10, height), dpi=180, facecolor='none')
   fig.add_artist(FancyBboxPatch((0, 0), 1, 1, boxstyle='round,pad=0,rounding_size=0.16',
@@ -26,11 +26,10 @@ def chart(dark, title, models, height):
   fig.text(0.04, 1 - 0.40 / height, title, size=17, weight='bold', color=ink)
   fig.text(0.04, 1 - 0.70 / height, 'RTX 5090   /   Median GPU time (ms)   /   Lower is better',
            size=11, color=muted)
-  for i, model in enumerate(models):
-    x = 0.995 - 0.104 * (len(models) - i)
-    fig.add_artist(Rectangle((x, 1 - 0.48 / height), 0.014, 0.14 / height,
-                             transform=fig.transFigure, color=colors[model], linewidth=0))
-    fig.text(x + 0.022, 1 - 0.41 / height, model, va='center', size=12, weight='bold', color=ink)
+  handles = [Patch(facecolor=colors[model], label=model) for model in models]
+  fig.legend(handles=handles, loc='center right', bbox_to_anchor=(0.96, 1 - 0.41 / height),
+             ncol=len(models), frameon=False, borderaxespad=0, borderpad=0, columnspacing=1.1,
+             handlelength=0.9, handletextpad=0.5, labelcolor=ink, prop={'size': 12, 'weight': 'bold'})
   ax = fig.subplots()
   ax.set_frame_on(False)
   ax.set_axisbelow(True)
@@ -39,7 +38,7 @@ def chart(dark, title, models, height):
 
 
 def by_resolution(dark):
-  models = ('Full', 'Y05', 'C5d')
+  models = ('Full', 'Y05', 'OIDN3 Pruned')
   fig, ax, colors, ink, line = chart(dark, '2× upscaling by output resolution', models, 4.6)
   fig.subplots_adjust(left=0.065, right=0.975, bottom=0.13, top=0.785)
   ax.set(xlim=(-0.5, 2.5), ylim=(0, 5), yticks=range(6))
@@ -54,7 +53,7 @@ def by_resolution(dark):
 
 
 def by_upscale(dark):
-  models = ('Full', 'C5d')
+  models = ('Full', 'OIDN3 Pruned')
   fig, ax, colors, ink, line = chart(dark, '1080p output by input resolution', models, 3.9)
   fig.subplots_adjust(left=0.226, right=0.935, bottom=0.13, top=0.75)
   ax.set(xlim=(0, 1.32), ylim=(2.5, -0.5), xticks=[i / 5 for i in range(7)], yticks=[])

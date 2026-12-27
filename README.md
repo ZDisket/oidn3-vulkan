@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="#full-vs-c5d">Showcase</a> ·
+  <a href="#oidn3-full-vs-oidn3-pruned">Showcase</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#temporal-models">Models</a> ·
@@ -17,21 +17,22 @@ This unofficial Vulkan port of [Intel Open Image Denoise 3 alpha](https://github
 can run inside your renderer's command buffer. The temporal filter uses motion vectors, camera jitter and
 previous frames to denoise and upscale in one network pass. The spatial filter needs only the current frame.
 
-![Classroom with a noisy one-sample render on the left and C5d on the right](doc/showcase/classroom-split.png)
+![Classroom with a noisy one-sample render on the left and OIDN3 Pruned on the right](doc/showcase/classroom-split.png)
 
-**Left** · One sample per pixel at 960×540, enlarged 2×. **Right** · C5d denoised and upscaled to 1920×1080.
+**Left** · One sample per pixel at 960×540, enlarged 2×.
+**Right** · OIDN3 Pruned at 1920×1080.
 The noisy half is a separate render with the same settings.
 
-## Full vs. C5d
+## OIDN3 Full vs. OIDN3 Pruned
 
-Each clip shows the same crop twice, with **Full on the left** and **pruned C5d on the right**.
+Both clips show the same crop on each side, with **OIDN3 Full** on the left and **OIDN3 Pruned** on the right.
 Watch the map as the camera pans across the classroom, then the glassware against the dark kitchen shelves.
-C5d softens some of the fine lines and reflections.
+OIDN3 Pruned softens some of the fine lines and reflections.
 
 | Classroom | Italian Flat |
 |:--:|:--:|
 | [![Classroom pan](doc/showcase/classroom.webp)][classroom] | [![Kitchen walkthrough](doc/showcase/flat.webp)][flat] |
-| [▶ 1080p MP4 · 11 s · 8.5 MB][classroom] | [▶ 1080p MP4 · 14.5 s · 7.6 MB][flat] |
+| [▶ 1080p MP4 · 11 s · 8.6 MB][classroom] | [▶ 1080p MP4 · 14.5 s · 7.8 MB][flat] |
 
 [classroom]: doc/showcase/classroom.mp4?raw=true
 [flat]: doc/showcase/flat.mp4?raw=true
@@ -43,8 +44,8 @@ and fast arithmetic **off**. Only the weights changed.
 <details>
 <summary><strong>Inspect the wall map and kitchen shelves against a 256-sample reference</strong></summary>
 
-From left to right, each strip shows the noisy render, ReBLUR + FSR 3.1, Full, C5d and the reference.
-ReBLUR received two samples per pixel in this setup. Full and C5d each received one.
+From left to right, each strip shows the noisy render, ReBLUR + FSR 3.1, Full, OIDN3 Pruned and the reference.
+ReBLUR received two samples per pixel in this setup. Full and OIDN3 Pruned each received one.
 The reference was rendered at 1920×1080 with 256 samples per pixel. The other panels come from
 compressed video. Open a strip at full size to inspect the details.
 
@@ -63,23 +64,23 @@ Flavio Della Tommasa. Rendered in Blender with Tambora.
 
 ## Performance
 
-At **4K output with 2× upscaling**, C5d took **2.296 ms** per frame on an RTX 5090, down from
+At **4K output with 2× upscaling**, OIDN3 Pruned took **2.296 ms** per frame on an RTX 5090, down from
 4.341 ms for Full. That saves **47% of denoiser GPU time** with the same output and history resolution.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/resolution-dark.png">
   <img src="doc/benchmarks/resolution-light.png" width="100%"
-       alt="At 2×, median C5d time was 0.661 ms at 1080p, 1.082 ms at 1440p and 2.296 ms at 4K.">
+       alt="At 2×, median OIDN3 Pruned time was 0.661 ms at 1080p, 1.082 ms at 1440p and 2.296 ms at 4K.">
 </picture>
 
 At **1080p output**, changing the model had a larger effect than rendering fewer input pixels.
-Switching from Full to C5d at 2× saved 0.451 ms. Going from 2× to 3× with C5d saved another
+Switching from Full to OIDN3 Pruned at 2× saved 0.451 ms. Going from 2× to 3× with the same model saved another
 0.008 ms in the denoiser. Rendering fewer rays can save additional time elsewhere in the frame.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/upscale-dark.png">
   <img src="doc/benchmarks/upscale-light.png" width="100%"
-       alt="At 1080p, C5d took 0.735, 0.661 and 0.653 ms at 1×, 2× and 3×. Full took 1.171, 1.112 and 1.114 ms.">
+       alt="At 1080p, OIDN3 Pruned took 0.735, 0.661 and 0.653 ms at 1×, 2× and 3× respectively.">
 </picture>
 
 Both charts show Linux RTX 5090 measurements with fast arithmetic, full-resolution inference and
@@ -88,7 +89,7 @@ See the [timings and p95 values](doc/benchmarks/rtx-5090.csv) and
 [benchmark methodology](doc/vulkan-performance.md#full-resolution-temporal-models).
 
 **Image quality.** Across 244 frames from seven Tambora sequences, Y05 passed
-both 8% limits on every frame. C5d exceeded at least one limit on 14 frames. The limits measure RGB
+both 8% limits on every frame. OIDN3 Pruned exceeded at least one limit on 14 frames. The limits measure RGB
 difference from Full and the increase in tone-mapped RMSE against a clean target.
 [Review the results](doc/vulkan-performance.md#image-quality) before choosing a model for your game.
 
@@ -120,9 +121,9 @@ See the [build guide](doc/compilation.md) for other platforms and dependencies.
 |:--|:--|:--|
 | **Full** | Original quality and reference comparisons | Default build |
 | **Y05** | Lower GPU cost with closer agreement to Full on the tested scenes | Load the Y05 weights |
-| **C5d** | Fastest model, pending visual review | Load the game weights or build with `-DOIDN_FILTER_RT_GAME=ON` |
+| **OIDN3 Pruned** | Fastest model, pending visual review | Load the game weights or set `-DOIDN_FILTER_RT_GAME=ON` |
 
-Try C5d in the default build on Linux with the fast arithmetic used in the charts.
+Try OIDN3 Pruned in the default build on Linux with the fast arithmetic used in the charts.
 
 ```sh
 OIDN_VULKAN_FAST_MODE=1 OIDN_VULKAN_FLOAT16_INPUT=1 \
@@ -134,7 +135,7 @@ For a matching Full run, omit `--weights` and its filename. For Y05, replace `_g
 `_y05_i8.tza`. Fast arithmetic is optional and can change the output. Leave `vulkanTemporalScale`
 at its default of 100 to keep inference and history at the requested output resolution.
 
-The game build embeds C5d for every temporal filter. The spatial filter always uses its original weights.
+The game build embeds OIDN3 Pruned for all temporal filters. Spatial weights stay unchanged.
 To switch back, load Full explicitly or use the default build. Start a fresh history when changing models.
 See [weights and checksums](weights/README.md) and [per-filter selection](doc/vulkan.md#full-resolution-game-models).
 
@@ -156,7 +157,7 @@ the OIDN 2 filters `RT` and `RTLightmap`.
 | Platform | Coverage |
 |:--|:--|
 | RTX 5090 · Linux | Vulkan test suite, temporal replays, PyTorch comparisons and benchmarks |
-| RTX 3060 | Compact tile tuning for C5d |
+| RTX 3060 | Compact tile tuning for OIDN3 Pruned |
 | RTX 3080 Ti · Windows 10 | Earlier backend smoke test |
 | MinGW under Wine | Earlier partial test suite |
 | AMD, Intel and macOS | Hardware validation pending |

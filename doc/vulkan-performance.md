@@ -3,16 +3,17 @@
 ## Full-resolution temporal models
 
 Median GPU milliseconds per denoised frame on Linux with an RTX 5090 and 2× upscaling.
+The Pruned columns show OIDN3 Pruned with fast arithmetic enabled.
 All runs used the requested output grid for inference and history, with autoexposure and jitter.
 These timings exclude rendering, CPU submission, pipeline creation and presentation.
 
-| Output | Original Full, FP16 | Full fast | Y05 fast | C5d fast before tuning | C5d fast tuned | Tuned C5d p95 |
+| Output | Original Full, FP16 | Full fast | Y05 fast | Pruned fast, before tuning | Pruned fast, tuned | Pruned p95 |
 |---|---:|---:|---:|---:|---:|---:|
 | 1920×1080 | 1.250 | 1.112 | 0.905 | 0.725 | 0.661 | 0.666 |
 | 2560×1440 | 2.144 | 1.901 | 1.499 | 1.181 | 1.082 | 1.087 |
 | 3840×2160 | 4.923 | 4.341 | 3.376 | 2.466 | 2.296 | 2.316 |
 
-The [README charts](../README.md#performance) use the fast Full, Y05 and tuned C5d results.
+The [README charts](../README.md#performance) use the fast Full, Y05 and tuned OIDN3 Pruned results.
 Each 2× measurement includes six interleaved runs of 200 timed frames after 25 warmup frames.
 The 1× and 3× measurements at 1080p use four runs each. The median is the median of the run
 medians. The p95 uses all timed frames for that configuration. To regenerate the light and dark
@@ -20,8 +21,8 @@ charts from the [CSV](benchmarks/rtx-5090.csv), install Matplotlib and run
 `python3 doc/benchmarks/plot.py` from the repository root.
 
 The first column uses [2b6e846](https://github.com/ZDisket/oidn3-vulkan/commit/2b6e846) with FP16 input embedding.
-Full fast, Y05 and untuned C5d used the same later runtime. The tuned build embedded the same
-C5d weights and specialized the encoder and fused decoder. At 1080p, C5d also took 0.735 ms at 1×
+Full fast, Y05 and untuned OIDN3 Pruned used the same later runtime. The tuned build embedded the same
+OIDN3 Pruned weights and specialized the encoder and fused decoder. At 1080p, OIDN3 Pruned also took 0.735 ms at 1×
 and 0.653 ms at 3×.
 See [model selection](vulkan.md#full-resolution-game-models) and [weight identifiers](../weights/README.md).
 
@@ -33,7 +34,7 @@ absolute RGB differences relative to the RGB magnitude of Full, and compared eac
 RMSE against the same clean target after tone mapping with `(x / (1 + x))^(1 / 2.2)` for
 nonnegative x. All percentages below are computed per frame before aggregation.
 
-Fast C5d averaged 4.63% RGB difference. Its mean change in clean-target RMSE was −1.03%,
+In fast mode, OIDN3 Pruned averaged 4.63% RGB difference. Its mean change in clean-target RMSE was −1.03%,
 with a 95th percentile of +5.20%. In the courtyard sequence, the first frame differed by
 11.30% in RGB and frame 2 had a 23.36% increase in RMSE. Twelve frames exceeded 8% RGB
 difference and seven exceeded an 8% increase in RMSE, with five in both groups.
@@ -42,16 +43,16 @@ Check disocclusions, camera stops and history resets on independent sequences be
 
 ### Compact tiles
 
-The RTX 3060 tuning run reported a 14–17% speedup with C5d. The automatic selector uses
+The RTX 3060 tuning run reported a 14–17% speedup with OIDN3 Pruned. The automatic selector uses
 a device and SM count heuristic. Other devices in this range still need testing.
 
-On the RTX 5090 we compared the previous tuned C5d runtime with automatic tile selection and
+On the RTX 5090 we compared the previous tuned OIDN3 Pruned runtime with automatic tile selection and
 forced four-row tiles. Each case ran for four interleaved rounds of 200 frames after 25 warmup
-frames, using fast mode at 2×. The compact path reproduced the previous C5d outputs exactly on
+frames, using fast mode at 2×. The compact path reproduced the previous OIDN3 Pruned outputs exactly on
 all 244 captured frames and 48 synthetic frames. Forcing compact tiles increased GPU time on
 this card, so automatic selection keeps the larger tiles.
 
-| Output | Previous C5d (ms) | Automatic (ms) | Forced compact (ms) |
+| Output | Previous OIDN3 Pruned (ms) | Automatic (ms) | Forced compact (ms) |
 |---|---:|---:|---:|
 | 1920×1080 | 0.6552 | 0.6559 | 0.7125 |
 | 2560×1440 | 1.0763 | 1.0778 | 1.1538 |

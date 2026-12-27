@@ -105,13 +105,13 @@ from 0.00287 with exact FP16 input to 0.00299 with fast mode. See
 
 ### Full-resolution game models
 
-For `RTViewportTemporalDenoiseUpscale`, C5d and Y05 reduce channel counts and spatial taps.
+For `RTViewportTemporalDenoiseUpscale`, OIDN3 Pruned and Y05 reduce channel counts and spatial taps.
 Full is the default. See [model files and provenance](../weights/README.md) for alternatives.
 The input, output and history images keep their original resolution. Each network level also keeps its
 original spatial grid. The model runs on every frame with the same jitter, motion, exposure and reset
 conventions as the full model. It trades some accuracy for speed.
 
-To select C5d for one filter, read `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza` into
+To select OIDN3 Pruned for one filter, read `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza` into
 memory. Set the weights before committing the filter and keep the memory alive until releasing it.
 Enable fast mode on the device for the timings in [vulkan-performance.md](vulkan-performance.md).
 
@@ -124,7 +124,7 @@ oidnSetSharedFilterData(filter, "weights", ptr, byteSize);
 ```
 
 For an application with a fixed model, configure a separate build with `-DOIDN_FILTER_RT_GAME=ON`.
-This embeds C5d for **all** temporal viewport filters, including those with fast mode off.
+This embeds OIDN3 Pruned for **all** temporal viewport filters, including those with fast mode off.
 The option defaults to OFF. Both builds use the original spatial weights. Start a new history when
 changing models. Leave `vulkanTemporalScale` at 100 and clear any environment overrides.
 
@@ -143,7 +143,7 @@ arithmetic. Select `--candidate-mode half` or `--candidate-mode standard` to cha
 arithmetic independently. For a game build use `--reference-weights` with the original
 `rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` in place of `--weights` and the game file.
 The validator checks two per-frame limits of 8% for relative RGB difference and the increase
-in tone-mapped RMSE against a clean reference. C5d exceeded a limit on 14 of 244 test frames.
+in tone-mapped RMSE against a clean reference. OIDN3 Pruned exceeded a limit on 14 of 244 test frames.
 See the [measured differences](vulkan-performance.md#full-resolution-temporal-models).
 
 The offline converter reproduces **Y05** only. It needs `game-moments.npz`
