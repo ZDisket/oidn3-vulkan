@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="#full-vs-c5d">Showcase</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#temporal-models">Models</a> ·
@@ -15,6 +16,50 @@
 This unofficial Vulkan port of [Intel Open Image Denoise 3 alpha](https://github.com/RenderKit/oidn/tree/oidn3)
 can run inside your renderer's command buffer. The temporal filter uses motion vectors, camera jitter and
 previous frames to denoise and upscale in one network pass. The spatial filter needs only the current frame.
+
+![Classroom with a noisy one-sample render on the left and C5d on the right](doc/showcase/classroom-split.png)
+
+**Left** · One sample per pixel at 960×540, enlarged 2×. **Right** · C5d denoised and upscaled to 1920×1080.
+The noisy half is a separate render with the same settings.
+
+## Full vs. C5d
+
+Each clip shows the same crop twice, with **Full on the left** and **pruned C5d on the right**.
+Watch the map as the camera pans across the classroom, then the glassware against the dark kitchen shelves.
+C5d softens some of the fine lines and reflections.
+
+| Classroom | Italian Flat |
+|:--:|:--:|
+| [![Classroom pan](doc/showcase/classroom.webp)][classroom] | [![Kitchen walkthrough](doc/showcase/flat.webp)][flat] |
+| [▶ 1080p MP4 · 11 s · 8.5 MB][classroom] | [▶ 1080p MP4 · 14.5 s · 7.6 MB][flat] |
+
+[classroom]: doc/showcase/classroom.mp4?raw=true
+[flat]: doc/showcase/flat.mp4?raw=true
+
+The previews loop for four seconds. Open either MP4 for the full sequence at 30 fps.
+Tambora rendered both models with one sample per pixel at 960×540, 2× upscaling, FP16 inputs
+and fast arithmetic **off**. Only the weights changed.
+
+<details>
+<summary><strong>Inspect the wall map and kitchen shelves against a 256-sample reference</strong></summary>
+
+From left to right, each strip shows the noisy render, ReBLUR + FSR 3.1, Full, C5d and the reference.
+ReBLUR received two samples per pixel in this setup. Full and C5d each received one.
+The reference was rendered at 1920×1080 with 256 samples per pixel. The other panels come from
+compressed video. Open a strip at full size to inspect the details.
+
+**Classroom · Frame 230**
+
+![Wall map lettering and borders across all five views](doc/showcase/classroom-map.png)
+
+**Italian Flat · Frame 608**
+
+![Glass rims and reflections across all five views](doc/showcase/kitchen-shelves.png)
+
+</details>
+
+[Scene credits](NOTICE.md#showcase-scenes) · Classroom by Christophe Seux and Italian Flat by
+Flavio Della Tommasa. Rendered in Blender with Tambora.
 
 ## Performance
 
