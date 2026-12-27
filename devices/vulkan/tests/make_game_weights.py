@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 ## SPDX-License-Identifier: Apache-2.0
 
-# Convert the temporal filter to the Y05 model using frozen channel selections and input statistics.
-# Run from the repository with Python, PyTorch, NumPy and zstandard. See doc/vulkan.md for the data.
+# Reproduce the retired Y05 checkpoint using the external calibration data from the original validation bundle.
+# Run from the repository with Python, PyTorch, NumPy and zstandard.
 #
 # python devices/vulkan/tests/make_game_weights.py --moments game-moments.npz --output y05.tza
 
@@ -202,12 +202,12 @@ def write(output, moments):
         writer.write(key, torch.from_numpy(np.ascontiguousarray(value)), source[key][1])
     expected = '1566ad1d56e8518d9b8d163b351b01d2bac2459479afe9b07491e7abf079a555'
     if hashlib.sha256(converted.read_bytes()).hexdigest() != expected:
-      raise ValueError('Conversion did not reproduce Y05. Check the dependencies in doc/vulkan.md')
+      raise ValueError('Conversion did not reproduce Y05. Check the calibration data and math library versions')
     converted.replace(output)
 
 
 def main():
-  parser = argparse.ArgumentParser(description='Convert the full temporal model using fixed calibration data')
+  parser = argparse.ArgumentParser(description='Reproduce the retired Y05 checkpoint from fixed calibration data')
   parser.add_argument('--moments', type=Path, required=True, help='frozen calibration statistics (NPZ)')
   parser.add_argument('--output', type=Path, required=True, help='destination TZA')
   args = parser.parse_args()

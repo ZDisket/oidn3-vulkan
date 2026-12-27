@@ -105,7 +105,8 @@ from 0.00287 with exact FP16 input to 0.00299 with fast mode. See
 
 ### Full-resolution game models
 
-For `RTViewportTemporalDenoiseUpscale`, OIDN3 Pruned and Y05 reduce channel counts and spatial taps.
+For `RTViewportTemporalDenoiseUpscale`, OIDN3 Pruned reduces channel counts and spatial taps.
+This cuts convolution MACs per output pixel by 70.3% compared with Full.
 Full is the default. See [model files and provenance](../weights/README.md) for alternatives.
 The input, output and history images keep their original resolution. Each network level also keeps its
 original spatial grid. The model runs on every frame with the same jitter, motion, exposure and reset
@@ -145,16 +146,6 @@ arithmetic independently. For a game build use `--reference-weights` with the or
 The validator checks two per-frame limits of 8% for relative RGB difference and the increase
 in tone-mapped RMSE against a clean reference. OIDN3 Pruned exceeded a limit on 14 of 244 test frames.
 See the [measured differences](vulkan-performance.md#full-resolution-temporal-models).
-
-The offline converter reproduces **Y05** only. It needs `game-moments.npz`
-from the model validation bundle. The converter checks both inputs and the result by SHA-256. The
-tested Linux environment used Python 3.12.13, NumPy 2.4.6, PyTorch 2.11.0+cu128 and zstandard 0.26.0.
-The converter runs on the CPU. Different math libraries can round differently.
-
-```sh
-OPENBLAS_NUM_THREADS=1 python devices/vulkan/tests/make_game_weights.py \
-  --moments game-moments.npz --output y05.tza
-```
 
 ### Optional temporal scaling
 

@@ -41,5 +41,5 @@ The second commit shows the initial port.
 - The core graph, memory planner and viewport filters support these execution paths and game builds.
 - The applications support loading weights and reporting per-frame timings. The exposure test uses a
   known luminance when checking the transition from manual to automatic exposure.
-- The Y05 and OIDN3 Pruned temporal models derive from the original Intel weights. See the
+- The OIDN3 Pruned temporal model derives from the original Intel weights. See the
   [weight descriptions](weights/README.md) for identifiers and provenance.

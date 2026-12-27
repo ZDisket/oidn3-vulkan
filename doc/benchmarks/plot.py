@@ -24,8 +24,7 @@ def chart(dark, title, models, plot_height, left, width, labels):
   height = bottom + plot_height + 1.0
   bg, ink, muted, line = (('#111b29', '#f3f7ff', '#b4c2d6', '#304054') if dark else
                           ('#f4f7fc', '#102441', '#425570', '#d5dfea'))
-  colors = dict(zip(('Full', 'Y05', 'OIDN3 Pruned'), ('#90afff', '#ffc171', '#4ee0c1') if dark else
-                    ('#4b6cce', '#db892d', '#008872')))
+  colors = dict(zip(models, ('#90afff', '#4ee0c1') if dark else ('#4b6cce', '#008872')))
   fig = Figure(figsize=(10, height), dpi=180, facecolor='none')
   fig.add_artist(FancyBboxPatch((0, 0), 1, 1, boxstyle='round,pad=0,rounding_size=0.16',
                                 mutation_scale=0.1, mutation_aspect=10 / height,
@@ -63,16 +62,16 @@ def chart(dark, title, models, plot_height, left, width, labels):
 
 
 def by_resolution(dark):
-  models = ('Full', 'Y05', 'OIDN3 Pruned')
+  models = ('Full', 'OIDN3 Pruned')
   fig, ax, colors, ink, line = chart(dark, '2× upscaling by output resolution', models, 3.0, 0.065, 0.91,
                                     {'1920x1080': '1080p', '3840x2160': '4K UHD'})
   ax.set(xlim=(-0.5, 2.5), ylim=(0, 5), yticks=range(6))
   ax.set_xticks(range(3), ('1080p', '1440p', '4K UHD'), size=12, weight='bold', color=ink)
   ax.grid(axis='y', color=line, linewidth=0.8)
   sizes = ('1920x1080', '2560x1440', '3840x2160')
-  for offset, model in enumerate(models, -1):
+  for j, model in enumerate(models):
     values = [times[size, 2, model] for size in sizes]
-    bars = ax.bar([i + 0.27 * offset for i in range(3)], values, width=0.224, color=colors[model])
+    bars = ax.bar([i + (j - 0.5) * 0.32 for i in range(3)], values, width=0.28, color=colors[model])
     ax.bar_label(bars, fmt='%.3f', padding=4, color=ink, size=10.5, weight='bold')
   return fig
 

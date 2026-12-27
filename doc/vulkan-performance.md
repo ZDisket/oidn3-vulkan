@@ -7,19 +7,19 @@ The Pruned columns show OIDN3 Pruned with fast arithmetic enabled.
 All runs used the requested output grid for inference and history, with autoexposure and jitter.
 These timings exclude rendering, CPU submission, pipeline creation and presentation.
 
-| Output | Original Full, FP16 | Full fast | Y05 fast | Pruned fast, before tuning | Pruned fast, tuned | Pruned p95 |
-|---|---:|---:|---:|---:|---:|---:|
-| 1920×1080 | 1.250 | 1.112 | 0.905 | 0.725 | 0.661 | 0.666 |
-| 2560×1440 | 2.144 | 1.901 | 1.499 | 1.181 | 1.082 | 1.087 |
-| 3840×2160 | 4.923 | 4.341 | 3.376 | 2.466 | 2.296 | 2.316 |
+| Output | Original Full, FP16 | Full fast | Pruned fast, before tuning | Pruned fast, tuned | Pruned p95 |
+|---|---:|---:|---:|---:|---:|
+| 1920×1080 | 1.250 | 1.112 | 0.725 | 0.661 | 0.666 |
+| 2560×1440 | 2.144 | 1.901 | 1.181 | 1.082 | 1.087 |
+| 3840×2160 | 4.923 | 4.341 | 2.466 | 2.296 | 2.316 |
 
-The RTX 5090 panels in the [README](../README.md#performance) show fast Full, Y05 and tuned OIDN3 Pruned.
+The RTX 5090 panels in the [README](../README.md#performance) show fast Full and tuned OIDN3 Pruned.
 Each 2× measurement includes six interleaved runs of 200 timed frames after 25 warmup frames.
 The 1× and 3× measurements at 1080p use four runs each. The median is the median of the run
 medians. The p95 uses all timed frames for that configuration.
 
 The first column uses [2b6e846](https://github.com/ZDisket/oidn3-vulkan/commit/2b6e846) with FP16 input embedding.
-Full fast, Y05 and untuned OIDN3 Pruned used the same later runtime. The tuned build embedded the same
+Full fast and untuned OIDN3 Pruned used the same later runtime. The tuned build embedded the same
 OIDN3 Pruned weights and specialized the encoder and fused decoder. At 1080p, OIDN3 Pruned also took 0.735 ms at 1×
 and 0.653 ms at 3×.
 See [model selection](vulkan.md#full-resolution-game-models) and [weight identifiers](../weights/README.md).
@@ -47,7 +47,7 @@ In fast mode, OIDN3 Pruned averaged 4.63% RGB difference. Its mean change in cle
 with a 95th percentile of +5.20%. In the courtyard sequence, the first frame differed by
 11.30% in RGB and frame 2 had a 23.36% increase in RMSE. Twelve frames exceeded 8% RGB
 difference and seven exceeded an 8% increase in RMSE, with five in both groups.
-Y05 passed both limits on all 244 frames. The clips may overlap the training data.
+The clips may overlap the training data.
 Check disocclusions, camera stops and history resets on independent sequences before deployment.
 
 ### Compact tiles

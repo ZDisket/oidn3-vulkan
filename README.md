@@ -25,6 +25,9 @@ The noisy half is a separate render with the same settings.
 
 ## OIDN3 Full vs. OIDN3 Pruned
 
+**OIDN3 Pruned reduces convolution MACs by about 70%** while keeping the same output resolution.
+It uses 35,297.5 multiply-accumulate operations per output pixel compared with 118,829.5 for Full.
+
 Both clips show the same crop on each side, with **OIDN3 Full** on the left and **OIDN3 Pruned** on the right.
 Watch the map as the camera pans across the classroom, then the glassware against the dark kitchen shelves.
 OIDN3 Pruned softens some of the fine lines and reflections.
@@ -90,9 +93,9 @@ Each GPU has its own time axis. The [RTX 5090 measurements](doc/benchmarks/rtx-5
 full-resolution inference and automatic exposure on Linux. The [RTX 3060 estimates](doc/benchmarks/rtx-3060.csv)
 cover OIDN3 Pruned at 2× only. See the [methodology](doc/vulkan-performance.md#full-resolution-temporal-models).
 
-**Image quality.** Across 244 frames from seven Tambora sequences, Y05 passed
-both 8% limits on every frame. OIDN3 Pruned exceeded at least one limit on 14 frames. The limits measure RGB
-difference from Full and the increase in tone-mapped RMSE against a clean target.
+**Image quality.** OIDN3 Pruned exceeded at least one of two 8% limits on 14 of 244 frames across seven
+Tambora sequences. The limits measure RGB difference from Full and the increase in tone-mapped RMSE
+against a clean target.
 [Review the results](doc/vulkan-performance.md#image-quality) before choosing a model for your game.
 
 ## Quick start
@@ -122,7 +125,6 @@ See the [build guide](doc/compilation.md) for other platforms and dependencies.
 | Model | When to use it | How to select it |
 |:--|:--|:--|
 | **Full** | Original quality and reference comparisons | Default build |
-| **Y05** | Lower GPU cost with closer agreement to Full on the tested scenes | Load the Y05 weights |
 | **OIDN3 Pruned** | Fastest model, pending visual review | Load the game weights or set `-DOIDN_FILTER_RT_GAME=ON` |
 
 Try OIDN3 Pruned in the default build on Linux with the fast arithmetic used in the charts.
@@ -133,9 +135,9 @@ OIDN_VULKAN_FAST_MODE=1 OIDN_VULKAN_FLOAT16_INPUT=1 \
   --weights weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_game_i8.tza -n 100
 ```
 
-For a matching Full run, omit `--weights` and its filename. For Y05, replace `_game_i8.tza` with
-`_y05_i8.tza`. Fast arithmetic is optional and can change the output. Leave `vulkanTemporalScale`
-at its default of 100 to keep inference and history at the requested output resolution.
+For a matching Full run, omit `--weights` and its filename. Fast arithmetic is optional and can change
+the output. Leave `vulkanTemporalScale` at its default of 100 to keep inference and history at the
+requested output resolution.
 
 The game build embeds OIDN3 Pruned for all temporal filters. Spatial weights stay unchanged.
 To switch back, load Full explicitly or use the default build. Start a fresh history when changing models.
